@@ -15,6 +15,7 @@ on:
       - "workflows/**"
       - "actions/**"
       - "examples/**"
+      - "test/**"
 
 # One lint run per PR ref; supersede stale runs (read-only, safe to cancel).
 concurrency:
@@ -68,6 +69,7 @@ jobs:
           ./actionlint -color \
             workflows/release.yml \
             workflows/lint.yml \
+            workflows/test.yml \
             examples/consumer-release.yml
 
       # actionlint's shellcheck integration covers workflow `run:` blocks but NOT
