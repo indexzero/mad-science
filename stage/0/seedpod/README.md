@@ -27,41 +27,52 @@ back to git, the repo-write permission disappears, and authority splits per job
 so that **no job holds both repo-write (`contents: write`) and drive-write (the
 primary key)**.
 
-It is one release-triggered workflow. Its seven jobs form two authority planes.
+It is one release-triggered workflow. Its eight jobs form two authority planes.
 
 The **build plane** checks out the tag's resolved commit under `contents: read`
-with no publish secrets. It produces the per-host binaries, a `SHA256SUMS`, and
-`seedpod.json`, covers them all with a sigstore attestation, and hands them to a
-code-free job that attaches them to the Release.
+with no publish secrets. It builds each host on a runner that can produce a
+binary that actually runs there — darwin-arm64 on macOS, where it can be signed —
+from the project's lockfile with install scripts disabled. It assembles the exact
+tree the drive will hold (`deployment.tar`, with the execute bit set and
+`seedpod.json` at its root), covers everything with a sigstore attestation, and
+hands it to a code-free job that attaches it to the Release.
 
-The **seed plane** never checks out your code. It downloads those assets back
-off the Release, verifies each against the attestation with a pinned signer
-identity, and assembles the `by-arch/<host>/app/<name>` layout. It stages the
-drive with the pinned `pear-ci` tool and the Environment-scoped key. `pear-ci`
-derives the same `pear://` link from the key and namespace on every run, so the
-drive is stable across releases. A separate code-free, key-free job then attaches
-the refreshed snapshot to the Release.
+The **seed plane** never checks out your code. It verifies the deployment is
+*this* release's — not just attested, but bound to this tag and commit. It
+derives the drive link offline from the key and refuses unless it equals the
+`upgrade` link compiled into the binaries. It resumes from the drive's head: the
+attested stage record with the greatest length, never an implicit fresh start,
+because staging from empty over an existing drive corrupts it while reporting
+success. It stages with a lockfile-pinned `pear-ci`, bounded by a timeout, and
+hands a stage record to code-free, key-free jobs that attest and attach it.
 
 `docs/THREAT.MODEL.md` maps each hazard to its control; `docs/TRUST.ANCHORS.md`
-gives the schema and the consumer verify commands.
+gives the schemas and the consumer verify commands; `docs/MEASURED.md` records
+the behaviours those controls rest on, each with the test that re-measures it.
 
 ## The trust story, in one sentence
 
-> The drive tells you its git sha and its Release; the attestation binds both;
-> go check.
+> The drive carries its git sha and its Release; the attestations bind them to
+> the bytes and to the drive's length; go check.
 
 ## Consumer quickstart
 
-1. **Create the `pear-publish` Environment** in your repo with the
-   `PEAR_PRIMARY_KEY` secret (64 hex chars) and a deployment policy restricting
-   it to `v*` tags. See [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
-2. **Add the release workflow.** Copy [`examples/consumer-release.yml`](examples/consumer-release.yml)
-   to `.github/workflows/release.yml` and set `name:` / `entrypoint:`.
-3. **Publish a Release** with a human account, a PAT, or a GitHub App — the
+1. **Prepare `package.json`:** commit a lockfile, keep `name` lowercase-and-hyphens,
+   and set `"upgrade"` to the drive link from the key ceremony. See
+   [`docs/OPERATIONS.md`](docs/OPERATIONS.md) § Project requirements.
+2. **Create the `pear-publish` Environment** with the `PEAR_PRIMARY_KEY` secret
+   (64 hex chars) and a deployment policy restricting it to `v*` tags.
+3. **Start a seeder** for the drive (`pear seed pear://<link>`). Staging cannot
+   complete without one.
+4. **Add the release workflow.** Copy [`examples/consumer-release.yml`](examples/consumer-release.yml)
+   to `.github/workflows/release.yml`.
+5. **First release only:** set the variable `SEEDPOD_GENESIS_TAG` to its tag,
+   publish, then delete the variable.
+6. **Publish Releases** with a human account, a PAT, or a GitHub App — the
    default `GITHUB_TOKEN` does **not** fire `release:` workflows.
-4. **Consumers install** the drive with `npx pear-install pear://<key>` (Pear v3
-   CLI also exposes it as `pear install`), and can independently verify what
-   they received — the commands are in [`docs/TRUST.ANCHORS.md`](docs/TRUST.ANCHORS.md).
+7. **Consumers install** with `npx pear-install pear://<key>` (Pear v3 CLI also
+   exposes it as `pear install`) and can verify what they received — the
+   commands are in [`docs/TRUST.ANCHORS.md`](docs/TRUST.ANCHORS.md).
 
 ## Layout
 
@@ -70,15 +81,22 @@ seedpod/
   README.md                    this file
   docs/
     THREAT.MODEL.md            hazards ⇄ controls, incl. residual risks
-    TRUST.ANCHORS.md           Release⇔version⇔drive mapping; seedpod.json; verify commands
-    OPERATIONS.md              key ceremony, Environment setup, seeder infra, previous-release rule
+    TRUST.ANCHORS.md           Release⇔version⇔drive; seedpod.json + stage.json; verify commands
+    OPERATIONS.md              requirements, key ceremony, genesis, seeder, head rule, recovery
+    MEASURED.md                behaviours established by measurement, and the tests that hold them
   actions/
-    build-binaries/action.yml  composite — build one host binary
+    build-binaries/action.yml  composite — build + verify one host binary from the lockfile
     release-assets/action.yml  composite — the ONLY steps under contents:write
-    pear-publish/action.yml    composite — stage only; emits snapshot; NO upload
+    pear-publish/              composite — the seed plane; stage only, NO upload
+      action.yml
+      package.json + lock      the seed plane's entire toolchain (pear-ci, corestore, hyperdrive)
+      derive-link.js           the drive link from key + namespace, offline
+      stage.js                 pear-ci via its library: key off argv, bounded wait, no scraping
   workflows/
     release.yml                the single reusable workflow (release + workflow_call)
-    lint.yml                   actionlint + zizmor over the workflow files (PR-triggered)
+    lint.yml                   actionlint + shellcheck + zizmor (PR-triggered)
+    test.yml                   test/ (PR-triggered)
+  test/                        pear-ci measured on a local testnet; the workflow's run: blocks executed
   examples/
     consumer-release.yml       what a consuming repo pastes
 ```
@@ -100,5 +118,11 @@ seedpod/
   — the files here under `workflows/` are the reference sources for that path.
 - **Top-level `permissions: {}`** on every workflow; each job re-grants exactly
   what it needs. `persist-credentials: false` on every checkout. `harden-runner`
-  egress is `block` + allow-list everywhere except the P2P `stage` job, which
-  must run `audit` (see THREAT.MODEL.md § residual risks).
+  egress is `block` + allow-list everywhere except the two jobs that speak P2P:
+  `stage` (see THREAT.MODEL.md RR-2) and `test.yml`'s local-testnet job, which
+  holds no secrets.
+- **npm dependencies** are pinned by committed lockfiles — the project's in the
+  build plane, `actions/pear-publish/package-lock.json` in the seed plane,
+  `test/package-lock.json` for the tests — and always installed with
+  `npm ci --ignore-scripts`. Bumping pear-ci means regenerating the seed plane's
+  lockfile and letting `test.yml` re-measure it.

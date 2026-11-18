@@ -1,127 +1,152 @@
 # seedpod — Operations
 
-Operator-facing setup and standing procedures. Everything CI needs beyond the
-YAML lives here: the key ceremony, the Environment, the always-on seeder, the
-release-actor precondition, and the previous-release selection rule.
+Operator-facing setup and standing procedures. Everything CI needs beyond the YAML lives here: the
+project requirements, the key ceremony, the Environment, the first release, the always-on seeder,
+how the drive's head is found, and how to recover when something went wrong mid-stage.
 
 ## Release-actor precondition
 
-`release: {types:[published]}` does **NOT** fire for Releases created with the
-default `GITHUB_TOKEN`. Publish Releases with a **human account, a PAT, or a
-GitHub App** (verified 2026-07-30). A Release created by a bot using the default
-token will silently never trigger seedpod.
+`release: {types:[published]}` does **NOT** fire for Releases created with the default
+`GITHUB_TOKEN`. Publish Releases with a **human account, a PAT, or a GitHub App** (verified
+2026-07-30). A Release created by a bot using the default token silently never triggers seedpod.
+
+## Project requirements
+
+The build plane refuses — before producing anything — unless:
+
+- **A lockfile is committed** (`package-lock.json` or `npm-shrinkwrap.json`). Installs are
+  `npm ci --ignore-scripts`; nothing resolves at release time.
+- **Each host has a build:** a `make:<host>` script writing `out/<host>/<app>[.exe]` (the
+  hello-pear-bare template's convention), or `bare-build` in the lockfile, in which case seedpod
+  runs `bare-build --standalone --host <host> --out out/<host> <entrypoint>`.
+- **The app name is lowercase-and-hyphens.** `productName ?? name` is what pear's updater looks up;
+  bare-build lowercases and hyphenates it for the filename. `MyApp` would build `my-app` while the
+  updater asks for `MyApp`.
+- **`version` equals the tag minus its `v`** (asserted, never rewritten).
+- **`"upgrade": "pear://<link>"` is set** to the link from the key ceremony — or pass `drive-link`.
+  The seed plane refuses to stage to any link but this one.
 
 ## The `pear-publish` Environment
 
-The drive's primary key lives in exactly one place: a GitHub **Environment**
-named `pear-publish`, consumed only by the `stage` job (which declares
-`environment: pear-publish` and never holds `contents: write`). Environment
-secrets are resolved in the repo where the run happens, so for reusable-call
-adoption the Environment must exist in the **consumer's** repo, not seedpod's.
+The drive's primary key lives in exactly one place: a GitHub **Environment** named `pear-publish`,
+consumed only by the `stage` job (which declares `environment: pear-publish` and never holds
+`contents: write`). Environment secrets resolve in the repo where the run happens, so for
+reusable-call adoption the Environment must exist in the **consumer's** repo.
 
 Setup (Settings → Environments → New environment → `pear-publish`):
 
-1. **Secret** `PEAR_PRIMARY_KEY` — the 64-hex Corestore identity key (see Key
-   ceremony). This is the drive's writer identity; treat it like a signing key.
-2. **Deployment branches and tags policy** — restrict to **Selected refs** and
-   add the tag pattern `v*`. This is the tag-ref deployment policy: only runs
-   whose ref is a `v*` tag may access the key, so a run off a branch or a
-   non-`v` tag cannot stage the production drive.
-3. **Required reviewers** — OPTIONAL, per repo policy. seedpod works both ways:
-   - *Unattended:* no reviewers — every qualifying Release stages automatically.
-   - *Human-gated:* add reviewers — `stage` pauses for approval before the key
-     is exposed. Recommended for the first production drive and for key rotation.
+1. **Secret** `PEAR_PRIMARY_KEY` — the 64-hex Corestore identity key (see Key ceremony).
+2. **Deployment branches and tags policy** — **Selected refs**, tag pattern `v*`. Only runs whose
+   ref is a `v*` tag may read the key.
+3. **Required reviewers** — OPTIONAL. Unattended: every qualifying Release stages automatically.
+   Human-gated: `stage` pauses for approval before the key is exposed. Recommended for the first
+   release and for key rotation.
 
 ### Passing the key: in-tree vs reusable-call
 
-Whichever adoption mode, the key still lands in exactly one job (`stage`, which
-alone declares `environment: pear-publish`). What differs is how it gets there:
+The key lands in exactly one job either way.
 
-- **In-tree adoption** (you copied `release.yml` into your own
-  `.github/workflows/`): the run happens directly on the `release` trigger in your
-  repo, so `secrets.PEAR_PRIMARY_KEY` in the `stage` job resolves the Environment
-  secret directly. Nothing extra to pass.
-- **Reusable-call adoption** (you `uses:` seedpod's reusable workflow): a GitHub
-  `environment:` binds env-scoped **vars** into a called reusable workflow but
-  **NOT** env-scoped **secrets** (verified 2026-07-30). The caller MUST forward
-  the key or `stage` reads an empty string. seedpod declares it as a required
-  `workflow_call` secret (`on: workflow_call: secrets: PEAR_PRIMARY_KEY:
-  {required: true}`); the consumer passes it with `secrets: inherit` — or
-  explicitly `secrets: { PEAR_PRIMARY_KEY: ${{ secrets.PEAR_PRIMARY_KEY }} }`.
-  See [`examples/consumer-release.yml`](../examples/consumer-release.yml).
+- **In-tree adoption** (you copied `release.yml` into `.github/workflows/`): `secrets.PEAR_PRIMARY_KEY`
+  in `stage` resolves the Environment secret directly.
+- **Reusable-call adoption** (you `uses:` seedpod's workflow): `environment:` binds env-scoped
+  **vars** into a called workflow but **NOT** env-scoped **secrets** (verified 2026-07-30). The
+  caller must forward it: `secrets: { PEAR_PRIMARY_KEY: ${{ secrets.PEAR_PRIMARY_KEY }} }` (see
+  `examples/consumer-release.yml`).
 
-Either way it **fails closed**: an empty key is rejected by the `pear-publish`
-hex validator, so a mis-wired call never stages the wrong drive — it fails loud.
-`secrets: inherit` forwards the caller's secrets only to seedpod's jobs; the key
-still reaches only `stage`, never a build-plane or upload job.
+Either way it fails closed: an empty or malformed key is refused before anything is staged.
 
 ## Key ceremony
 
-- **Minting.** The primary key is a 32-byte Corestore identity — 64 hex
-  characters of cryptographic randomness (e.g. `openssl rand -hex 32`). Generate
-  it once and store it ONLY as the `pear-publish` Environment secret; it must
-  never be committed, never be a plain repo secret, and never appear in a
-  build-plane job. The `pear://` link is NOT minted separately — `pear-ci`
-  derives it deterministically from this key + the drive `namespace` (`--name`)
-  on every run, which is exactly what makes the Release⇔drive mapping 1-to-1.
-- **Rotation.** Rotating the key means a **new drive** (new public key ⇒ new
-  `pear://` link). There is no in-place rotation of a drive's writer identity.
-  Ceremony:
-  1. Mint a new primary key; update the `pear-publish` Environment secret.
-  2. Cut a Release; `stage` produces a fresh genesis drive under the new link.
-  3. Publish the new `pear://<key>` in the Release notes and announce it — every
-     consumer must **re-anchor** (`npx pear-install pear://<new-key>`). Old
-     drive keeps serving the old bytes until you tear the seeder down.
-- **Compromise.** Treat a leaked primary key as a compromised drive: rotate as
-  above and revoke trust in the old link via a Release note. The attestation
-  store is unaffected (it is not signed with this key) — prior releases remain
+- **Minting.** 32 bytes of cryptographic randomness, as 64 hex characters
+  (`openssl rand -hex 32`). Store it ONLY as the `pear-publish` Environment secret: never
+  committed, never a plain repo secret, never in a build-plane job.
+- **Deriving the link — offline.** The link is a pure function of the key and the namespace
+  (default: the app name). Compute it without touching the network:
+
+  ```sh
+  cd actions/pear-publish && npm ci --ignore-scripts
+  read -rs PEAR_PRIMARY_KEY && export PEAR_PRIMARY_KEY   # paste; not echoed, not in history
+  node derive-link.js <namespace>                         # -> pear://...
+  unset PEAR_PRIMARY_KEY
+  ```
+
+  Put that link in `package.json` as `"upgrade"` and commit it **before** the first release: the
+  binaries compile it in, and the seed plane checks it against the key on every run.
+- **Rotation** means a **new drive** (new link). Mint a new key; derive and commit the new
+  `upgrade` link; update the Environment secret; cut a Release with `SEEDPOD_GENESIS_TAG` set to
+  its tag (stage records for the old drive are skipped — they name a different link). Announce the
+  new link — every consumer must re-anchor. The old drive serves the old bytes until its seeder is
+  torn down.
+- **Compromise.** Treat a leaked key as a compromised drive: rotate as above and revoke trust in
+  the old link via a Release note. The attestation store is unaffected; prior releases remain
   independently verifiable.
 
-## Seeder infrastructure (durable availability)
+## The first release (genesis)
 
-CI runners are ephemeral: `pear-ci` stages (writes) the drive, but a drive is
-only reachably served while a peer holding it is online. seedpod's actions end at
-**staged-and-announced**; durable availability is operator infrastructure, not a
-CI job.
+seedpod never stages a drive it has no record of, because staging from empty over a drive that
+already exists corrupts it while reporting success (MEASURED.md). The first release must be
+affirmed:
 
-- Run at least one **always-on seeder peer** (`pear seed pear://<key>`, or an
-  equivalent long-lived Pear peer) on infrastructure you control.
-- This peer needs only the **public** drive key, never the primary key — seeding
-  is read/replicate, not write. Keep it strictly separate from the key ceremony.
-- This is a standing requirement of Pear's model regardless of CI design; it
-  adds no service beyond what Pear already needs, and removes the perpetual
-  snapshot-commit noise on `main` that the documented `pear-ci` flow produces.
+1. Set the repo (or `pear-publish` Environment) **variable** `SEEDPOD_GENESIS_TAG` to the first
+   release's exact tag, e.g. `v1.0.0` (reusable-call: or pass `genesis-tag`).
+2. Make sure the seeder is running (next section) — staging cannot complete without it.
+3. Publish the Release. The step summary says `mode: genesis`.
+4. **Delete `SEEDPOD_GENESIS_TAG`.** It is ignored once a stage record exists, but it should not
+   outlive its purpose.
 
-## Previous-release selection rule
+## Seeder infrastructure (required)
 
-The `stage` job resumes incremental staging from the previous release's
-`snapshot.json`. "Previous release" is defined precisely:
+pear-ci waits for a peer at **both** ends of a stage: on resume it replicates the drive up to the
+previous snapshot before writing, and after writing it waits until a peer holds the new blocks
+(MEASURED.md). CI runners are ephemeral, so this is operator infrastructure, not a CI job:
 
-> The **highest semver-ordered, non-draft, non-prerelease** release **strictly
-> below** the current tag. If none exists (or it carries no `snapshot.json`),
-> take the **genesis** path — stage from empty.
+- Run at least one **always-on seeder** (`pear seed pear://<key>`, or an equivalent long-lived
+  peer) on infrastructure you control, before the first release.
+- It needs only the **public** link, never the primary key. Keep it separate from the key ceremony.
+- With nothing seeding, `stage` fails after `stage-timeout-minutes` (default 20) with that
+  diagnosis, instead of hanging.
 
-The `stage` job's `Select previous release snapshot` step implements this in
-four moves. It lists releases via the API, filtered to `draft == false and
-prerelease == false`. It drops the current tag. It keeps only tags that sort
-strictly below the current tag under `sort -V` (semver order). It picks the
-greatest of those.
+## Finding the drive's head
 
-Skipping drafts and prereleases has two consequences worth stating. A
-`v1.3.0-rc.1` never seeds `v1.3.0`. And a hotfix `v1.2.4` published after
-`v1.3.0` resumes from `v1.2.3` — the highest release below it — not from
-`v1.3.0`.
+`stage` resumes from the drive's **head**, chosen as follows:
 
-This **fails safe** either way: a missing previous release, a missing
-`snapshot.json`, or an incompatible snapshot all degrade to a full re-stage
-(RR-3), never to a wrong drive. The first release always takes genesis.
+> Among all non-draft Releases carrying a `stage.json`: verify each record's attestation, require
+> its `tag` to be the Release's and its `snapshot.json` to match the digest it records, skip
+> records for a different link, and take the one with the **greatest length**.
+
+Consequences worth stating:
+
+- A hotfix `v1.2.4` published after `v1.3.0` resumes from `v1.3.0`'s state — where the drive
+  actually is — not from `v1.2.3`'s.
+- Re-running a release's workflow resumes from that release's own record if it already staged.
+- Any record that fails verification **stops the run**; a skipped record might have been the head.
+- Prereleases are never staged, so they never become a head.
+
+## Recovery
+
+**"stage.json on vX does not verify."** The `record-attest` job for that release failed or never
+ran (`record-upload` deliberately does not wait for it, so the head is never lost). Re-run the
+failed jobs of that release's workflow run; the stage record artifact is retained for 30 days.
+
+**"no attested stage record … genesis was not affirmed."** Either this is the first release
+(follow § The first release), or every record for this drive is gone or unverifiable. Do **not**
+set the genesis variable on a drive that already exists. Recover the head instead (below).
+
+**Recovering a lost head** (records lost, or a stage timed out after writing — RR-4 — so
+`length … higher than … snapshot` blocks every resume). The drive's true head is on the seeder.
+`snapshot.json` is a JSON array of `{key, length, namespace, name}`, one entry per core. Take the
+latest surviving `snapshot.json` for this drive, set each entry's `length` to that core's current
+length as reported by the seeder, and attach it — with a `stage.json` naming the corrected length
+— to the latest Release by a reviewed, manual procedure, then attest it with a re-run. Treat this
+as a key-ceremony-grade operation: a wrong length here is what H-13/H-14 exist to prevent.
 
 ## Standing controls checklist
 
 - Top-level `permissions: {}`; per-job least privilege.
-- Every `uses:` SHA-pinned with a `# vX.Y.Z` comment; seedpod's own refs use the
-  `SEEDPOD_PIN_SHA` placeholder until the standalone repo is cut.
-- `persist-credentials: false` on the one checkout (`build`).
+- Every `uses:` SHA-pinned with a `# vX.Y.Z` comment; seedpod's own refs use the `SEEDPOD_PIN_SHA`
+  placeholder until the standalone repo is cut.
+- `persist-credentials: false` on both checkouts (`build`, `assemble`).
 - `harden-runner` `block` + allow-list everywhere except `stage` (`audit`, RR-2).
-- `lint.yml` runs actionlint + zizmor on every change under `workflows/`,
-  `actions/`, or `examples/`.
+- `lint.yml`: actionlint + shellcheck + zizmor on every change. `test.yml`: the measured pear-ci
+  behaviours and the workflow's own `run:` blocks, on every change to `actions/`, `test/` or
+  `workflows/release.yml`.
