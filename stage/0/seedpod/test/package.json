@@ -1,0 +1,13 @@
+{
+  "name": "seedpod-test",
+  "private": true,
+  "description": "Measures the pear-ci behaviours seedpod's safety rests on. Runs against the EXACT toolchain the pear-publish action pins (../actions/pear-publish/node_modules).",
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=120000"
+  },
+  "devDependencies": {
+    "@hyperswarm/testnet": "3.1.4",
+    "js-yaml": "4.1.0"
+  }
+}

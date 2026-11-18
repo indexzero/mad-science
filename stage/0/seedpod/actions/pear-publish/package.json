@@ -1,0 +1,11 @@
+{
+  "name": "seedpod-pear-publish",
+  "private": true,
+  "description": "The seed plane's entire toolchain, pinned by lockfile: pear-ci plus the two libraries derive-link.js uses to compute the drive link offline.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "corestore": "7.16.1",
+    "hyperdrive": "13.3.4",
+    "pear-ci": "0.1.2"
+  }
+}
