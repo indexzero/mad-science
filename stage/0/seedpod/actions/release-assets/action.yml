@@ -2,7 +2,7 @@
 #
 # This is the ONLY seedpod step that runs under contents:write. By contract it
 # is code-free: no project checkout, no package-manager install, a single
-# pinned `gh release upload`. The calling job (upload / snapshot-upload in
+# pinned `gh release upload`. The calling job (upload / record-upload in
 # workflows/release.yml) holds contents:write and NO drive key — the two
 # authorities never meet.
 #

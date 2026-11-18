@@ -1,19 +1,25 @@
-# Consumer example — drop this into a repo's .github/workflows/ to publish its
-# release binaries to a pear:// drive via seedpod.
+# Consumer example — drop this into a repo's .github/workflows/ to publish its release binaries to
+# a pear:// drive via seedpod.
 #
 # Prerequisites (see seedpod/docs/OPERATIONS.md):
-#   1. A `pear-publish` Environment in THIS repo holding the PEAR_PRIMARY_KEY
-#      secret, with a deployment branch/tag policy restricting it to v* tags.
-#      For reusable-call adoption the caller MUST pass the secret: `environment:`
-#      binds env-scoped VARS but NOT env-scoped SECRETS into a called workflow,
-#      so the `secrets:` block below is required — without it the stage job reads
-#      an empty key and fails closed on the hex validator. The key
-#      still reaches ONLY the `stage` job, which alone declares the Environment.
-#   2. Releases published by a human, a PAT, or a GitHub App — NOT the default
-#      GITHUB_TOKEN, which does not fire `release:` workflows.
+#   1. A `pear-publish` Environment in THIS repo holding the PEAR_PRIMARY_KEY secret, with a
+#      deployment tag policy restricting it to v* tags. `environment:` binds env-scoped VARS but
+#      NOT env-scoped SECRETS into a called workflow, so the `secrets:` block below is required —
+#      without it the stage job reads an empty key and fails closed. The key still reaches ONLY the
+#      `stage` job, which alone declares the Environment.
+#   2. package.json: a committed package-lock.json; `name` (or `productName`) lowercase-and-hyphens;
+#      `version` equal to the tag minus its `v`; and `"upgrade": "pear://<link>"` — the link the
+#      key ceremony derived. seedpod refuses to stage to any other link.
+#   3. Releases published by a human, a PAT, or a GitHub App — NOT the default GITHUB_TOKEN, which
+#      does not fire `release:` workflows.
+#   4. An always-on seeder for the drive. Staging does not complete until a peer has the blocks.
 #
-# All uses: are SHA-pinned. seedpod's own refs use the placeholder pin
-# SEEDPOD_PIN_SHA until the standalone repo is cut (README § Pin conventions).
+# FIRST RELEASE ONLY: set the repo variable SEEDPOD_GENESIS_TAG to that release's tag (e.g. v1.0.0)
+# and delete it afterwards. Without it seedpod refuses to stage a drive it has no record of —
+# because doing so over a drive that already exists corrupts it (docs/MEASURED.md).
+#
+# All uses: are SHA-pinned. seedpod's own refs use the placeholder pin SEEDPOD_PIN_SHA until the
+# standalone repo is cut (README § Pin conventions).
 
 name: release
 run-name: >
@@ -29,20 +35,16 @@ jobs:
   seedpod:
     # The called workflow narrows these per job; grant the union it needs.
     permissions:
-      contents: write # code-free upload jobs attach assets to the Release
+      contents: write # code-free upload jobs attach assets and the stage record to the Release
       id-token: write # sigstore provenance attestation
-      attestations: write # write the attestation to the repo store
+      attestations: write # write the attestations to the repo store
     uses: OWNER/seedpod/.github/workflows/release.yml@SEEDPOD_PIN_SHA # seedpod vv0.1.0
-    # Forward the drive key into the called workflow. `environment:` binds
-    # env-scoped VARS but not env-scoped SECRETS into a reusable workflow, so the
-    # caller MUST pass the key. Forward ONLY this one secret (least
-    # privilege — `secrets: inherit` would forward ALL of this repo's secrets);
-    # the key is resolved in and reaches only the stage job's Environment.
+    # Forward ONLY the drive key (`secrets: inherit` would forward all of this repo's secrets).
     secrets:
       PEAR_PRIMARY_KEY: ${{ secrets.PEAR_PRIMARY_KEY }}
     with:
-      name: my-cli
+      # Used only if package.json has no make:<host> scripts.
       entrypoint: bin.mjs
-      # Reusable-call adoption: the attest job runs under seedpod's identity, so
-      # the verify predicate must name seedpod's workflow, not this repo's.
+      # Reusable-call adoption: the attest jobs run under seedpod's identity, so the verify
+      # predicate must name seedpod's workflow, not this repo's.
       signer-workflow: OWNER/seedpod/.github/workflows/release.yml
