@@ -112,6 +112,48 @@ Evidence: `var/matrix/chrome/barrier-latest.json`,
 `--fixtures fixture-odds-grid`. The table-based reference page for this
 fixture is not measured yet (see the table finding below).
 
+## Accessibility-tree checks
+
+`node scripts/matrix.mjs --browser <b> --variant native|repaired --channels
+checks` reads each fixture page's tree and checks what the action matrix
+does not: that a control is named and reports its state, that a validation
+error is tied to its field and announced, that a modal takes focus and gives
+it back, that a region which changes by itself is live, and that a page no
+rule targets is left as it was. The scenarios are in
+`scripts/lib/ax-checks.mjs`.
+
+Native reference pages, 2026-12-18:
+
+| Scenario | Chrome 159 | Safari 27.2 |
+|---|---|---|
+| odds cell: role, name, press action | 4 of 4 | 4 of 4 |
+| remove icon: name of an icon-only control | 4 of 4 | 4 of 4 |
+| stake field: programmatic label | 3 of 3 | 3 of 3 |
+| stake error: invalid state, error exposed, described, announced, focus | 9 of 11 | 9 of 11 |
+| promo overlay: named dialog, focus in, page inert, close, focus back | 12 of 12 | 11 of 12 |
+| live odds: polite live region before and after a change | 4 of 4 | 4 of 4 |
+| market disclosure: collapsed, operable, expanded, content exposed | 5 of 5 | 5 of 5 |
+| slip tabs: which one is chosen, before and after | 4 of 4 | 4 of 4 |
+| odds grid: twelve controls, in a table, operable | 4 of 5 | 4 of 5 |
+| Total | 48 of 51 | 47 of 51 |
+
+Evidence: `var/matrix/chrome/checks-native-latest.json`,
+`var/matrix/safari/checks-native-latest.json`. The repaired pages have not
+been checked yet.
+
+Every miss is a finding:
+
+- **Stake error, both browsers (2 checks each).** The error is on the page
+  and the field reports invalid, but the probe sees no description on the
+  field. Both engines expose `aria-describedby` through `AXCustomContent`
+  and leave `AXHelp` empty; the probe reads only `AXHelp`. Measured by
+  listing the field's attributes in each browser. The probe has to read
+  `AXCustomContent`; until it does, no capture shows a description.
+- **Odds grid, both browsers (1 check each).** The table finding below.
+- **Promo overlay, Safari (1 check).** After the native dialog, which opened
+  by itself, is closed, no element in the page and not the document reports
+  focus. Chrome reports the document. Not yet explained.
+
 ## The action policy, read against the live page
 
 `A11yProbe judge --capture <file>` runs the action policy over a saved
@@ -144,6 +186,8 @@ Evidence: `var/policy/judge-chrome-04-sportsbook-home.json`,
 | A dialog that asks for a log-in, an age, a location, or a payment was classed as an overlay with a close control. | Such a dialog is a gate. The run stops and the dialog is left for a person. A sales pop-up whose small print mentions a state or a deposit is still a sales pop-up. |
 | In Chrome the bet-slip header button's subtree contains the site's permanent, zero-height confirm dialog, so the button's text reads as a consequential control. Safari does not expose that dialog. | The policy refuses the slip header in Chrome and allows it in Safari. The slip is expanded when the page loads, so nothing planned depends on it. |
 | Both browsers list every cell of an HTML table two or three times in the accessibility tree: under its row, under its column, and under the header group. | A control inside a table matches twice, and the probe refuses to guess. The capture walk must not descend into columns or the header group. Not fixed yet. |
+| Both browsers expose `aria-describedby` through `AXCustomContent`, not `AXHelp`. | The probe reads no description from either. It must decode `AXCustomContent`. Not fixed yet. |
+| Return in a text field submits the form around it. The probe's `key` command would have sent Return to a stake field under the stake-entry class. Found by reading the code; nothing was sent. | On a live site no key is sent to a text field: a stake is typed and left. Not fixed yet; live input is held. |
 
 ## Dependency pins
 

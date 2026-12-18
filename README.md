@@ -238,6 +238,7 @@ action class.
 node scripts/shell-audit.mjs                               # the shell's own controls
 node scripts/matrix.mjs --browser chrome --variant native  # action matrix, one browser
 node scripts/matrix.mjs --browser safari --variant native
+node scripts/matrix.mjs --browser safari --variant native --channels checks  # names, states, errors, modals, live regions
 ./scripts/verify.sh                                        # everything, from the permitted terminal
 ```
 
