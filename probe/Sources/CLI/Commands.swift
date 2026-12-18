@@ -497,9 +497,21 @@ enum ProbeCLI {
         // need the window in front and takes no focus from the person.
         try authorize(session, located, actionClass, arguments, forInput: false)
         guard located.node.actions.contains("AXPress") else {
+            // A disclosure with no press action is operated through its
+            // expanded state, and only under the toggle-section class.
+            if actionClass == .toggleSection, located.node.role == "AXDisclosureTriangle",
+               let error = AXBridge.toggleExpanded(located.element)
+            {
+                record(session, arguments)
+                return [
+                    "pin": session.pinJSON, "performed": true, "channel": "ax-set-expanded",
+                    "axError": Int(error.rawValue), "element": summary(located.node),
+                ]
+            }
             return [
                 "pin": session.pinJSON, "performed": false, "channel": "ax-press",
                 "reason": "no-ax-press-action", "element": summary(located.node),
+                "expandedSettable": AXBridge.isSettable(located.element, "AXExpanded"),
             ]
         }
         let error = AXBridge.press(located.element)

@@ -6,17 +6,23 @@ impact on a keyboard or VoiceOver user.
 
 ## Safari and Chrome accessibility trees
 
-None measured yet. Rows are added from the raw captures at gates G1 and G5.
+Measured on 2026-12-18 with Safari 27.2 and Google Chrome 159.0.8154.112 on
+macOS 27.2.1. Each row comes from that browser's own capture or matrix
+report under `var/`.
 
-| Fixture or page | Field | Safari/WebKit | Chrome/Blink | User impact | Disposition |
-|---|---|---|---|---|---|
+| ID | Fixture or page | Field | Safari/WebKit | Chrome/Blink | User impact | Disposition |
+|---|---|---|---|---|---|---|
+| D1 | native disclosure (`details` / `summary`) | role and actions | `AXDisclosureTriangle`, subrole `AXSummary`; no `AXPress`; `AXExpanded` is not settable | `AXButton` with `AXPress` | In Safari an assistive client has no accessibility action that opens or closes a native `details`. Pointer and keyboard both work. A client that activates only through `AXPress` cannot operate it. | Recorded. The matrix lists the Safari `AXPress` trial on this page as divergence D1, not as a pass. A disclosure repaired as a button with a bound expanded state exposes `AXPress` in both. |
+| D2 | any page | `label` element | `AXStaticText` holding the text | unnamed `AXGroup` holding an `AXStaticText` | None found: the field's own accessible name is the same in both. | Recorded. The projection reports it; it is not a defect. |
+| D3 | any list | list item bullet | part of the item's text | separate `AXListMarker` node | None found. | Recorded. |
+| D4 | clickable element with no role | descendants' actions | static text inside it also offers `AXPress` | only the element itself offers `AXPress` | None found: the press reaches the same handler. | Recorded. |
+| D5 | toggle button (`aria-pressed`) | subrole | `AXToggle` | `AXToggleButton` | None: both expose the pressed state. | Recorded. |
+| D6 | any page | when the tree exists | always | only after an assistive client asks, and reliably only while the window is visible and not covered | A capture or action taken too early, or in a hidden window, sees a reduced tree in Chrome. | The probe asks once, waits for Chrome's complete mode, and keeps the window in front for a run. |
 
 Candidates to check, from published guidance and not yet measured here:
 
 - Safari drops list semantics from `ul` and `ol` styled with
   `list-style: none` outside `nav`.
-- Some browsers expose `summary` as a button and strip the roles of its
-  children.
 
 ## Development shell and Safari
 

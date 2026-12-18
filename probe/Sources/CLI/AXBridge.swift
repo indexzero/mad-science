@@ -413,6 +413,22 @@ enum AXBridge {
         AXUIElementPerformAction(element, "AXPress" as CFString)
     }
 
+    static func isSettable(_ element: AXUIElement, _ name: String) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success
+            && settable.boolValue
+    }
+
+    /// Toggles a disclosure through its expanded state. WebKit gives a native
+    /// `summary` no press action; its expanded attribute is how an assistive
+    /// client opens and closes it.
+    static func toggleExpanded(_ element: AXUIElement) -> AXError? {
+        guard isSettable(element, "AXExpanded"), let current = copy(element, "AXExpanded") else { return nil }
+        let isExpanded = CFGetTypeID(current) == CFBooleanGetTypeID() && CFBooleanGetValue((current as! CFBoolean))
+        let next: CFBoolean = isExpanded ? kCFBooleanFalse : kCFBooleanTrue
+        return AXUIElementSetAttributeValue(element, "AXExpanded" as CFString, next)
+    }
+
     /// Brings the pinned application and window forward. This is the
     /// deliberate arming step; nothing else in the probe changes focus.
     static func bringForward(app: AXUIElement, window: AXUIElement, pid: pid_t) -> Bool {

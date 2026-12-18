@@ -31,6 +31,17 @@ const CHROME_PROFILE = join(ROOT, 'var/profiles/chrome-matrix');
 // capture sees the tree a screen-reader user's Chrome would build.
 const CHROME_FLAGS = ['--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility=complete'];
 
+// Engine differences that have been measured, written up with their user
+// impact in docs/divergences.md, and are therefore not failures of the
+// harness. Each names one browser, one page variant, one fixture, one
+// channel, and the exact outcome. Anything else that fails, fails.
+const KNOWN_DIVERGENCES = [
+  {
+    id: 'D1', browser: 'safari', variant: 'native', fixture: 'fixture-market-disclosure',
+    channel: 'ax-press', outcome: 'no-ax-press-action',
+  },
+];
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -334,6 +345,9 @@ async function trial(rule, channel) {
   const domOK = assertion === 'pass' || ((assertion === 'not-exposed' || assertion === 'not-declared') && statusChanged);
   row.effect = { api: expectedAPI, apiCalls, domAssertion: assertion, statusChanged };
   if (action.retried) row.retried = true;
+  // Which accessibility action carried the trial. Safari operates a native
+  // disclosure through its expanded state, not through a press.
+  if (action.channel && action.channel !== channel) row.axChannel = action.channel;
   row.pass = (expectedAPI ? apiCalls === 1 : true) && domOK;
   row.outcome = row.pass ? 'effect-observed' : apiCalls > 1 ? 'effect-duplicated' : 'no-effect';
   return row;
@@ -363,8 +377,11 @@ try {
   for (const rule of rules) {
     for (const channel of expanded) {
       const row = await trial(rule, channel);
+      const known = KNOWN_DIVERGENCES.find((d) => d.browser === browser && d.variant === variant
+        && d.fixture === row.fixture && d.channel === row.channel && d.outcome === row.outcome);
+      if (!row.pass && known) row.divergence = known.id;
       rows.push(row);
-      const mark = row.pass ? 'PASS' : 'FAIL';
+      const mark = row.pass ? 'PASS' : row.divergence ? `DIVG ${row.divergence}`.slice(0, 4) : 'FAIL';
       const why = row.pass || !row.detail ? '' : `  (${row.detail})`;
       console.log(`${mark}  ${browser.padEnd(6)} ${variant.padEnd(8)} ${rule.id.padEnd(30)} ${channel.padEnd(15)} ${row.outcome}${why}`);
     }
@@ -384,8 +401,11 @@ const parity = Object.entries(byFixture).map(([fixture, list]) => ({
   fixture,
   channels: Object.fromEntries(list.map((row) => [row.channel, row.outcome])),
   allEquivalent: list.every((row) => row.pass),
+  divergences: list.filter((row) => row.divergence).map((row) => `${row.channel}:${row.divergence}`),
 }));
-const passed = rows.length > 0 && rows.every((row) => row.pass) && expanded.length === 4;
+// Passed means every trial produced its declared effect, apart from rows
+// that are a recorded engine divergence. Those are listed, never hidden.
+const passed = rows.length > 0 && rows.every((row) => row.pass || row.divergence) && expanded.length === 4;
 
 const completed = new Date().toISOString();
 const directory = join(ROOT, `var/matrix/${browser}`);
@@ -394,6 +414,7 @@ const report = {
   browser, bundleID, variant, started, completed, origin: ORIGIN, serverNote,
   chromeFlags: browser === 'chrome' ? CHROME_FLAGS : null,
   environment, channels: expanded, rows, parity, passed,
+  divergences: rows.filter((row) => row.divergence).map((row) => ({ id: row.divergence, fixture: row.fixture, channel: row.channel, outcome: row.outcome })),
 };
 const file = join(directory, `${variant}-${completed.replace(/[:.]/g, '-')}.json`);
 writeFileSync(file, JSON.stringify(report, null, 2));
@@ -403,5 +424,7 @@ if (variant !== 'barrier') {
   // browser. It is written only when every channel passed on every fixture.
   writeFileSync(join(directory, 'parity.json'), JSON.stringify({ bundleID, variant, passed, completedAt: completed, report: file }, null, 2));
 }
-console.log(`\n${browser} ${variant}: ${rows.filter((row) => row.pass).length}/${rows.length} trials produced the declared effect. Report: ${file}`);
+const divergent = rows.filter((row) => row.divergence).length;
+console.log(`\n${browser} ${variant}: ${rows.filter((row) => row.pass).length}/${rows.length} trials produced the declared effect`
+  + (divergent ? `, ${divergent} recorded engine divergence(s)` : '') + `. Report: ${file}`);
 process.exit(passed || variant === 'barrier' ? 0 : 1);
