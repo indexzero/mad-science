@@ -23,11 +23,26 @@ packages:
     revision: 260fc35320d6c350af503338b944d68311e2bebb
 
 targets:
+  # Shell logic with no UI entry point. Unit tests link this directly, so
+  # they run without launching the app.
+  A11yHarnessKit:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: app/Sources/Kit
+    settings:
+      base:
+        PRODUCT_NAME: A11yHarnessKit
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+
   A11yHarness:
     type: application
     platform: macOS
     sources:
-      - path: app/Sources
+      - path: app/Sources/App
+    dependencies:
+      - target: A11yHarnessKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-harness
@@ -52,13 +67,31 @@ targets:
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
         ITSAppUsesNonExemptEncryption: false
+        # App Transport Security stays on. This key only permits the
+        # loopback fixture server over plain http.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+
+  # Probe logic with no Accessibility, capture, or input dependency: target
+  # pinning, the live action policy, and tree projection. Fully unit tested.
+  A11yProbeKit:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: probe/Sources/Kit
+    settings:
+      base:
+        PRODUCT_NAME: A11yProbeKit
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
 
   A11yProbe:
     type: tool
     platform: macOS
     sources:
-      - path: probe/Sources
+      - path: probe/Sources/CLI
     dependencies:
+      - target: A11yProbeKit
       - package: AXorcist
         product: AXorcist
       - package: Peekaboo
@@ -75,7 +108,7 @@ targets:
     sources:
       - path: app/Tests
     dependencies:
-      - target: A11yHarness
+      - target: A11yHarnessKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-harness.tests
@@ -87,7 +120,7 @@ targets:
     sources:
       - path: probe/Tests
     dependencies:
-      - target: A11yProbe
+      - target: A11yProbeKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-probe.tests
@@ -98,6 +131,7 @@ schemes:
     build:
       targets:
         A11yHarness: all
+        A11yProbe: all
     test:
       gatherCoverageData: true
       targets:
@@ -107,3 +141,7 @@ schemes:
       config: Debug
     archive:
       config: Release
+  A11yProbe:
+    build:
+      targets:
+        A11yProbe: all
