@@ -154,6 +154,29 @@ Every miss is a finding:
   by itself, is closed, no element in the page and not the document reports
   focus. Chrome reports the document. Not yet explained.
 
+## Target guards
+
+`node scripts/matrix.mjs --browser <b> --channels guards` sets up each way a
+target can be wrong, asks the probe to act, and passes only if the probe
+refuses for the expected reason and the fixture server's journal shows that
+nothing happened. A first case, the declared page in front, must act exactly
+once, so a probe that refused everything would fail.
+
+| Situation | Commands tried | Chrome 159 | Safari 27.2 |
+|---|---|---|---|
+| The declared page, in front | click | acts once | acts once |
+| Another page of the same origin is showing (a new tab in Chrome, a navigation in Safari) | press, click, key | refused, `off-path` | refused, `off-path` |
+| No action class is declared | press | refused, `no-action-class` | refused, `no-action-class` |
+| The pop-up's claim control, under three action classes | press | refused, `refused-control` | refused, `refused-control` |
+| The emergency stop is set | press, click | refused, `stopped` | refused, `stopped` |
+| The browser is not in front | click, key | refused, `not-frontmost` | refused, `not-frontmost` |
+| A page on an origin the run did not name | press, click | refused: no pinned target | refused: no pinned target |
+
+15 of 15 in each browser (`var/matrix/chrome/guards-latest.json`,
+`var/matrix/safari/guards-latest.json`). A process or window that goes away,
+and a system dialog in front, are covered by unit tests only
+(`probe/Tests/LivePolicyTests.swift`).
+
 ## The action policy, read against the live page
 
 `A11yProbe judge --capture <file>` runs the action policy over a saved

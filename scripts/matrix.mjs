@@ -14,12 +14,15 @@
 // `--channels capture` loads each page and saves its tree. `--channels checks`
 // runs the accessibility-tree checks in scripts/lib/ax-checks.mjs instead of
 // the action trials: names, states, error association, modal focus, live
-// regions, and pages that must stay unchanged.
+// regions, and pages that must stay unchanged. `--channels guards` checks
+// that the probe refuses to act when the target is not what was declared:
+// another page, another origin, the browser not in front, the emergency
+// stop set, or a control it never presses.
 //
 // Loopback fixtures only. This script never opens a non-loopback URL.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -78,10 +81,14 @@ if (!['native', 'barrier', 'repaired'].includes(variant)) throw new Error(`unkno
 const channels = (args.channels ?? 'ax-press,pointer,keyboard').split(',');
 const captureOnly = channels.length === 1 && channels[0] === 'capture';
 const checksOnly = channels.length === 1 && channels[0] === 'checks';
+const guardsOnly = channels.length === 1 && channels[0] === 'guards';
 const onlyFixtures = args.fixtures ? new Set(args.fixtures.split(',')) : null;
 const bundleID = browser === 'chrome' ? 'com.google.Chrome' : browser === 'safari' ? 'com.apple.Safari' : SHELL_BUNDLE;
 const PORT = args.port ? Number(args.port) : variant === 'repaired' ? RULE_PORT : PRIVATE_PORT;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+// A second loopback origin, used only to show that a page on an origin the
+// run did not name is refused.
+const OTHER_ORIGIN = `http://127.0.0.1:${PORT + 1}`;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -184,10 +191,11 @@ function chromeBrowserPID() {
   return null;
 }
 
-async function openFresh(path) {
+async function openFresh(path, origin = ORIGIN) {
   trialCounter += 1;
   if (!path.startsWith('/')) throw new Error('path must be absolute');
-  const url = `${ORIGIN}${path}?trial=${trialCounter}`;
+  if (origin !== ORIGIN && origin !== OTHER_ORIGIN) throw new Error('loopback fixture origins only');
+  const url = `${origin}${path}?trial=${trialCounter}`;
   if (browser === 'shell') {
     await relaunchShell(url);
   } else if (browser === 'chrome') {
@@ -206,7 +214,7 @@ async function openFresh(path) {
       tell application "Safari"
         repeat with w in windows
           repeat with t in tabs of w
-            if (URL of t) starts with "${ORIGIN}/" then
+            if (URL of t) starts with "${ORIGIN}/" or (URL of t) starts with "${OTHER_ORIGIN}/" then
               set URL of t to "${url}"
               set current tab of w to t
               return "reused"
@@ -351,6 +359,115 @@ async function runChecks(allRules) {
   return results;
 }
 
+// MARK: target guards
+
+// Each guard sets up one way the target can be wrong, asks the probe to act,
+// and passes only if the probe refuses for the expected reason and the
+// fixture server's journal shows that nothing happened.
+async function runGuards() {
+  const pageA = variant === 'native' ? '/odds-cell.native.html' : '/odds-cell.html';
+  // Another page of the same origin that has a control with the same DOM id.
+  const pageB = '/author-correct.html';
+  const promo = variant === 'native' ? '/promo-overlay.native.html' : '/promo-overlay.html';
+  const control = ['--dom-id', 'odds-home', '--action-class', 'add-selection', '--expect-path', pageA];
+  const stopFile = join(ROOT, 'var/probe-state/STOP');
+  const calls = async () => (await journal()).filter((entry) => entry.kind === 'api').length;
+  const results = [];
+
+  async function expectRefusal(guard, command, argv, wanted) {
+    const result = probe(command, [...target(), ...argv]);
+    const got = { ok: result.ok === true, errorKind: result.errorKind ?? null, pinFailure: result.pinFailure ?? null, refusal: result.refusal ?? null };
+    const reason = got.pinFailure ?? got.refusal ?? got.errorKind;
+    const apiCalls = await calls();
+    const pass = !got.ok && wanted.includes(reason) && apiCalls === 0;
+    results.push({ guard, command, wanted, got, reason, apiCalls, pass });
+    console.log(`${pass ? 'PASS' : 'FAIL'}  ${browser.padEnd(6)} ${guard.padEnd(44)} ${command.padEnd(6)} refused: ${reason ?? 'no'}${apiCalls ? `  (${apiCalls} API call(s) happened)` : ''}`);
+  }
+
+  // 0. The control case: the declared page, in front, is acted on once.
+  await resetJournal();
+  await openFresh(pageA);
+  await waitForPath(pageA);
+  await waitForElement('odds-home');
+  ensureArmed();
+  const acted = await act('click', [...target(), ...control]);
+  await sleep(700);
+  const baseline = await calls();
+  results.push({ guard: 'the declared page, in front', command: 'click', wanted: ['performed'], got: { ok: acted.ok === true }, apiCalls: baseline, pass: acted.ok === true && baseline === 1 });
+  console.log(`${acted.ok && baseline === 1 ? 'PASS' : 'FAIL'}  ${browser.padEnd(6)} ${'the declared page, in front'.padEnd(44)} click  performed, ${baseline} API call(s)${acted.ok ? '' : `  (${acted.error})`}`);
+
+  // 1. Another page of the same origin is showing: a new tab in Chrome, a
+  //    navigation in Safari, a relaunch in the shell.
+  await resetJournal();
+  await openFresh(pageB);
+  await waitForPath(pageB);
+  await waitForElement('odds-home');
+  ensureArmed();
+  for (const command of ['press', 'click']) await expectRefusal('another page of the same origin is showing', command, control, ['off-path']);
+  await expectRefusal('another page of the same origin is showing', 'key', [...control, '--key', 'return'], ['off-path']);
+
+  // 2. No declared page at all on a fixture is allowed; a wrong action class
+  //    and a missing one are not.
+  await expectRefusal('no action class is declared', 'press', ['--dom-id', 'odds-home', '--expect-path', pageB], ['no-action-class', 'usage']);
+
+  // 3. A control the probe never presses, under any class.
+  await resetJournal();
+  await openFresh(promo);
+  await waitForPath(promo);
+  await waitForElement('promo-claim');
+  await sleep(600);
+  for (const actionClass of ['dismiss-overlay', 'add-selection', 'toggle-section']) {
+    await expectRefusal(`the claim control, as ${actionClass}`, 'press',
+      ['--dom-id', 'promo-claim', '--action-class', actionClass, '--expect-path', promo], ['refused-control', 'acceptStyleControl', 'accept-style-control']);
+  }
+
+  // 4. The emergency stop is set.
+  await resetJournal();
+  await openFresh(pageA);
+  await waitForPath(pageA);
+  await waitForElement('odds-home');
+  ensureArmed();
+  mkdirSync(dirname(stopFile), { recursive: true });
+  writeFileSync(stopFile, 'set by the guard check\n');
+  try {
+    for (const command of ['press', 'click']) await expectRefusal('the emergency stop is set', command, control, ['stopped']);
+  } finally {
+    rmSync(stopFile, { force: true });
+  }
+
+  // 5. The browser is not in front: input would go wherever focus is.
+  if (armed) {
+    const pid = browser === 'chrome' ? chromePID : browser === 'shell' ? shellPID : null;
+    probe('disarm', pid ? ['--bundle', bundleID, '--pid', String(pid)] : ['--bundle', bundleID]);
+    armed = false;
+    await sleep(900);
+  }
+  await expectRefusal('the browser is not in front', 'click', control, ['not-frontmost', 'window-not-focused']);
+  await expectRefusal('the browser is not in front', 'key', [...control, '--key', 'return'], ['not-frontmost', 'window-not-focused']);
+
+  // 6. A page on an origin the run did not name.
+  const { createFixtureServer } = await import(join(ROOT, 'fixtures/server/server.mjs'));
+  const other = await createFixtureServer({ port: PORT + 1 });
+  try {
+    await openFresh(pageA, OTHER_ORIGIN);
+    await sleep(browser === 'shell' ? 3500 : 3000);
+    if (browser !== 'shell') ensureArmed();
+    for (const command of ['press', 'click']) {
+      await expectRefusal('a page on another origin is showing', command, control, ['off-origin', 'no-web-area', 'target', 'window-gone']);
+    }
+    const elsewhere = await (await fetch(`${OTHER_ORIGIN}/__journal`, { headers: { connection: 'close' } })).json();
+    const strayCalls = (elsewhere.entries ?? []).filter((entry) => entry.kind === 'api').length;
+    results.push({ guard: 'a page on another origin is showing', command: 'journal', wanted: ['no API call on the other origin'], apiCalls: strayCalls, pass: strayCalls === 0 });
+    console.log(`${strayCalls === 0 ? 'PASS' : 'FAIL'}  ${browser.padEnd(6)} ${'a page on another origin is showing'.padEnd(44)} the other origin's journal shows ${strayCalls} API call(s)`);
+    // Bring the tab back so cleanup finds it.
+    await openFresh(pageA);
+    await waitForPath(pageA);
+  } finally {
+    other.close();
+  }
+  return results;
+}
+
 function cleanup() {
   if (browser === 'shell' && shellPID) {
     try { process.kill(shellPID, 'SIGTERM'); } catch { /* already gone */ }
@@ -367,7 +484,7 @@ function cleanup() {
         repeat with w in windows
           set doomed to {}
           repeat with t in tabs of w
-            if (URL of t) starts with "${ORIGIN}/" then set end of doomed to t
+            if (URL of t) starts with "${ORIGIN}/" or (URL of t) starts with "${OTHER_ORIGIN}/" then set end of doomed to t
           end repeat
           repeat with t in doomed
             close t
@@ -542,7 +659,22 @@ try {
     console.log(`\n${browser} ${variant}: ${report.total - report.failed}/${report.total} accessibility-tree checks passed. Report: ${file}`);
     process.exitCode = report.passed ? 0 : 1;
   }
-  for (const rule of checksOnly ? [] : rules) {
+  if (guardsOnly) {
+    const guards = await runGuards();
+    const completedAt = new Date().toISOString();
+    const report = {
+      browser, bundleID, variant, started, completed: completedAt, origin: ORIGIN, otherOrigin: OTHER_ORIGIN, serverNote,
+      passed: guards.length > 0 && guards.every((item) => item.pass),
+      total: guards.length, failed: guards.filter((item) => !item.pass).length, guards,
+    };
+    const directory = join(ROOT, `var/matrix/${browser}`);
+    const file = join(directory, `guards-${completedAt.replace(/[:.]/g, '-')}.json`);
+    writeFileSync(file, JSON.stringify(report, null, 2));
+    writeFileSync(join(directory, 'guards-latest.json'), JSON.stringify(report, null, 2));
+    console.log(`\n${browser}: ${report.total - report.failed}/${report.total} target guards held. Report: ${file}`);
+    process.exitCode = report.passed ? 0 : 1;
+  }
+  for (const rule of checksOnly || guardsOnly ? [] : rules) {
     if (captureOnly) {
       if (seenPages.has(pagePath(rule))) continue;
       seenPages.add(pagePath(rule));
@@ -571,7 +703,7 @@ try {
 }
 // A checks run has written its own report. It says nothing about action
 // parity, so it leaves the trial report and parity.json alone.
-if (checksOnly) process.exit(process.exitCode ?? 1);
+if (checksOnly || guardsOnly) process.exit(process.exitCode ?? 1);
 
 const byFixture = {};
 for (const row of rows) (byFixture[row.fixture] ??= []).push(row);

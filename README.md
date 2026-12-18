@@ -239,6 +239,7 @@ node scripts/shell-audit.mjs                               # the shell's own con
 node scripts/matrix.mjs --browser chrome --variant native  # action matrix, one browser
 node scripts/matrix.mjs --browser safari --variant native
 node scripts/matrix.mjs --browser safari --variant native --channels checks  # names, states, errors, modals, live regions
+node scripts/matrix.mjs --browser safari --channels guards                   # a wrong target is refused, and nothing happens
 ./scripts/verify.sh                                        # everything, from the permitted terminal
 ```
 
