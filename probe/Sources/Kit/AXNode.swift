@@ -203,21 +203,39 @@ public struct AXNode: Equatable, Sendable, Codable {
         return current
     }
 
-    /// A copy safe to keep: control values dropped and secure fields emptied.
-    /// Static page text is kept, so the result still belongs under `var/`.
+    /// A copy safe to keep: control values dropped, secure fields emptied,
+    /// whatever was typed into a text field removed, and every URL cut to
+    /// its origin and path. Static page text is kept, so the result still
+    /// belongs under `var/`.
     public func redactedForStorage() -> AXNode {
         var copy = self
         copy.value = nil
+        if let url = copy.url { copy.url = Self.originAndPath(url) }
         if isSecure {
             copy.text = nil
             copy.placeholder = nil
             copy.label = copy.label.map { _ in "[secure field]" }
             copy.title = copy.title.map { _ in "[secure field]" }
             copy.children = []
+        } else if isTextEntry {
+            // What a person typed shows up as text inside the field.
+            copy.children = []
         } else {
             copy.children = children.map { $0.redactedForStorage() }
         }
         return copy
+    }
+
+    /// Scheme, host, port, and path. No user-info, query string, or fragment.
+    public static func originAndPath(_ text: String) -> String? {
+        guard var components = URLComponents(string: text),
+              components.scheme == "http" || components.scheme == "https"
+        else { return nil }
+        components.query = nil
+        components.fragment = nil
+        components.user = nil
+        components.password = nil
+        return components.string
     }
 }
 

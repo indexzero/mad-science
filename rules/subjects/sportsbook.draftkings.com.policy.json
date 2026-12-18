@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "origin": "https://sportsbook.draftkings.com",
+  "signedOutIDs": ["standardized-header-log-in-button"],
+  "signedOutLandmark": "AXLandmarkBanner",
+  "signedInPhrases": [],
+  "classes": {
+    "add-selection": ["cb-market__button", "cc-odds-button"],
+    "remove-selection": ["cb-market__button", "cc-odds-button"],
+    "toggle-section": ["sportsbook-betslip-accordion__accordion-header"]
+  },
+  "paths": ["/"]
+}

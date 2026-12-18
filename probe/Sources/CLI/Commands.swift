@@ -110,6 +110,9 @@ struct ProbeState: Codable {
     /// The application that was in front before `arm`, so `disarm` can give
     /// focus back to it.
     var previousFrontmostPID: Int32?
+    /// Set when an action left the page somewhere unexpected. While it is
+    /// set no further action is authorized. `arm` clears it.
+    var abortedReason: String?
 
     static func directory(_ arguments: Arguments) -> URL {
         if let path = arguments.string("--state-dir") { return URL(fileURLWithPath: path, isDirectory: true) }
@@ -304,6 +307,7 @@ enum ProbeCLI {
         switch arguments.command {
         case "browsers": return browsers()
         case "diff": return try diff(arguments)
+        case "judge": return try judge(arguments)
         case "targets": return try targets(arguments)
         case "observe": return try observe(arguments)
         case "locate": return try locate(arguments)
@@ -318,11 +322,77 @@ enum ProbeCLI {
         default:
             throw ProbeError.usage(
                 "unknown command \(arguments.command); expected browsers, targets, observe, locate, "
-                    + "focused, diff, arm, disarm, press, click, tab-to, key, or type")
+                    + "focused, diff, judge, arm, disarm, press, click, tab-to, key, or type")
         }
     }
 
     // MARK: Read-only commands
+
+    /// What the action policy makes of a saved capture. It reads one file
+    /// and touches no application. It prints counts and reasons only, never
+    /// a name or any other page text, so its output may be kept anywhere.
+    ///
+    /// The capture is judged as a live page would be: the subject policy for
+    /// its origin, a ready session, and fixture parity taken as passed, so
+    /// that what is counted is the policy's own reading of each control.
+    static func judge(_ arguments: Arguments) throws -> [String: Any] {
+        let path = try arguments.require("--capture")
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let treeObject = document["tree"],
+              let treeData = try? JSONSerialization.data(withJSONObject: treeObject),
+              let whole = try? JSONDecoder().decode(AXNode.self, from: treeData)
+        else { throw ProbeError.failed("\(path) is not a capture written by observe") }
+        let webArea = whole.role == "AXWebArea" ? whole : (whole.first { $0.role == "AXWebArea" }?.node ?? whole)
+        let origin = (document["origin"] as? String) ?? webArea.url.flatMap(Origin.of) ?? ""
+        let isLive = !(origin.hasPrefix("http://127.0.0.1:") || origin.hasPrefix("http://localhost:"))
+        let subject = isLive ? subjectPolicy(arguments, origin: origin) : nil
+
+        let classifier = PageClassifier.standard
+        let condition = classifier.classify(webArea)
+        let signedOut = isLive ? SignedOutEvaluator.evaluate(webArea, subject: subject) : .signedOut
+        let session = LiveSession(
+            signedOut: signedOut, fixtureParityPassed: true, targetValid: true,
+            actionsTaken: 0, secondsSinceLastAction: nil)
+        let policy = LiveActionPolicy.standard
+
+        // Every pressable or editable node, under every class.
+        let controls = webArea.all { $0.isInteractive || $0.isTextEntry }
+        var byClass: [String: Any] = [:]
+        for actionClass in LiveActionClass.allCases {
+            var counts: [String: Int] = [:]
+            var allowedClasses: [String: Int] = [:]
+            for control in controls {
+                let context = ActionContext(
+                    control: control.node, path: control.path, condition: condition,
+                    isLive: isLive, subject: subject)
+                switch policy.decide(actionClass: actionClass, context: context, session: session) {
+                case .allow:
+                    counts["allow", default: 0] += 1
+                    let key = (control.node.domClasses ?? []).first { name in
+                        subject?.classes[actionClass.rawValue]?.contains(name) == true
+                    } ?? "(not declared)"
+                    allowedClasses[key, default: 0] += 1
+                case .refuse(let reason):
+                    counts[reason.rawValue, default: 0] += 1
+                }
+            }
+            byClass[actionClass.rawValue] = ["decisions": counts, "allowedByDeclaredClass": allowedClasses]
+        }
+
+        return [
+            "capture": path,
+            "origin": origin,
+            "live": isLive,
+            "subjectPolicy": subject != nil,
+            "nodes": webArea.nodeCount,
+            "truncated": webArea.subtreeTruncated,
+            "condition": describe(condition),
+            "signedOut": signedOut.rawValue,
+            "controls": controls.count,
+            "classes": byClass,
+        ]
+    }
 
     /// Compares two saved captures through the narrow projection. It reads
     /// files only and touches no application. Every difference is listed;
@@ -447,7 +517,9 @@ enum ProbeCLI {
         let tree = options.includeValues ? captured : captured.redactedForStorage()
         let webAreaTree = wholeWindow ? (captured.first { $0.role == "AXWebArea" }?.node ?? captured) : captured
         let condition = PageClassifier.standard.classify(webAreaTree)
-        let signedOut = markers(arguments).evaluate(webAreaTree)
+        let origin = Origin.of(session.webAreaURL) ?? ""
+        let signedOut = SignedOutEvaluator.evaluate(
+            webAreaTree, subject: session.isLive ? subjectPolicy(arguments, origin: origin) : nil)
         // Signed-in pages of a live subject are out of scope. Nothing about
         // one is stored or printed.
         if session.isLive, signedOut == .signedIn {
@@ -503,7 +575,7 @@ enum ProbeCLI {
         var element = summary(located.node)
         // Read-only: the element's own text, bounded. On a live subject this
         // is page text and belongs only in ignored evidence files.
-        element["text"] = located.node.descriptiveText(limit: 240)
+        element["text"] = String(located.node.policyText(limit: 400).content.prefix(400))
         return ["pin": session.pinJSON, "element": element, "treePath": located.path]
     }
 
@@ -608,10 +680,14 @@ enum ProbeCLI {
         record(session, arguments)
         // The platform can report cannotComplete after the press was
         // delivered, so the outcome is judged by its effect, not this code.
-        return [
+        var result: [String: Any] = [
             "pin": session.pinJSON, "performed": true, "channel": "ax-press",
             "axError": Int(error.rawValue), "element": summary(located.node),
         ]
+        if actionClass == .dismissOverlay, session.isLive {
+            result["overlayGone"] = verifyDismissed(session, arguments, before: located)
+        }
+        return result
     }
 
     static func click(_ arguments: Arguments) throws -> [String: Any] {
@@ -634,10 +710,14 @@ enum ProbeCLI {
         try lastMomentGuard(session, arguments)
         try SafeInput.click(at: frame.center, pinnedPID: session.pin.pid)
         record(session, arguments)
-        return [
+        var result: [String: Any] = [
             "pin": session.pinJSON, "performed": true, "channel": "pointer",
             "element": summary(located.node),
         ]
+        if actionClass == .dismissOverlay, session.isLive {
+            result["overlayGone"] = verifyDismissed(session, arguments, before: located)
+        }
+        return result
     }
 
     /// Moves keyboard focus with Tab until it lands on the selected element.
@@ -651,6 +731,22 @@ enum ProbeCLI {
         let limit = max(1, min(arguments.int("--max") ?? 40, 200))
         let modifiers: CGEventFlags = arguments.has("--option-tab") ? [.maskAlternate] : []
 
+        if session.isLive {
+            let origin = Origin.of(session.webAreaURL) ?? ""
+            guard let expected = arguments.string("--expect-path"),
+                  subjectPolicy(arguments, origin: origin)?.paths.contains(expected) == true
+            else { throw ProbeError.pin(.offPath) }
+            let (tree, _) = AXBridge.capture(session.webArea, options: CaptureOptions())
+            switch PageClassifier.standard.classify(tree) {
+            case .challenge(let kind): throw ProbeError.condition("challenge:\(kind.rawValue)")
+            case .gate(let kind): throw ProbeError.condition("gate:\(kind.rawValue)")
+            case .unreadable: throw ProbeError.condition("unreadable")
+            case .overlay, .clear: break
+            }
+            guard SignedOutEvaluator.evaluate(tree, subject: subjectPolicy(arguments, origin: origin)) == .signedOut,
+                  parityEvidence(arguments, bundleID: session.pin.bundleID)
+            else { throw ProbeError.refused(.notSignedOut) }
+        }
         try lastMomentGuard(session, arguments)
         // A control that already holds focus needs no Tab at all. A modal
         // dialog that moves focus to its close button is the usual case.
@@ -766,18 +862,33 @@ enum ProbeCLI {
         return value
     }
 
-    static func markers(_ arguments: Arguments) -> SubjectMarkers {
-        guard let path = arguments.string("--markers"),
-              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let decoded = try? JSONDecoder().decode(SubjectMarkers.self, from: data)
-        else { return .generic }
-        return decoded
+    /// The reviewed policy for a live origin: `rules/subjects/<host>.policy.json`
+    /// under the working directory, or the file named by `--subject-policy`.
+    /// A policy written for another origin is not this origin's policy.
+    static func subjectPolicy(_ arguments: Arguments, origin: String) -> SubjectPolicy? {
+        let url: URL
+        if let path = arguments.string("--subject-policy") {
+            url = URL(fileURLWithPath: path)
+        } else {
+            guard let host = URLComponents(string: origin)?.host else { return nil }
+            url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("rules/subjects/\(host).policy.json")
+        }
+        guard let data = try? Data(contentsOf: url),
+              let policy = try? JSONDecoder().decode(SubjectPolicy.self, from: data),
+              policy.origin == origin
+        else { return nil }
+        return policy
     }
 
     /// Exactly one element may match, and it must still be the same element
     /// when it is read again.
     static func find(_ session: ProbeSession, _ selector: NodeSelector) throws -> Located {
-        let (tree, _) = AXBridge.capture(session.webArea, options: CaptureOptions())
+        // The policy reads control values too: a name can be held there.
+        // This tree stays in memory and is never written anywhere.
+        var options = CaptureOptions()
+        options.includeValues = true
+        let (tree, _) = AXBridge.capture(session.webArea, options: options)
         let matches = tree.all { selector.matches($0) }
         guard let match = selector.pick(matches) else {
             throw ProbeError.target(
@@ -805,8 +916,10 @@ enum ProbeCLI {
     }
 
     /// Everything that must hold before an action: no emergency stop, no
-    /// challenge, no overlay in the way, a valid pinned target, and a policy
-    /// decision made from what the live control says about itself.
+    /// earlier abort, a readable page with no challenge and no gate, no
+    /// overlay over the control, a valid pinned target on the declared path,
+    /// and a policy decision made from what the live control says about
+    /// itself.
     static func authorize(
         _ session: ProbeSession,
         _ located: Located,
@@ -818,16 +931,28 @@ enum ProbeCLI {
         if let reason = SafeInput.emergencyStop(stateDirectory: directory) {
             throw ProbeError.stopped(reason)
         }
+        var state = ProbeState.load(directory, pid: session.pin.pid)
+        if let aborted = state.abortedReason {
+            // An earlier action left the page somewhere unexpected. Nothing
+            // more happens until the target is armed again.
+            throw ProbeError.stopped("an earlier action aborted this run: \(aborted)")
+        }
 
-        switch PageClassifier.standard.classify(located.tree) {
+        let condition = PageClassifier.standard.classify(located.tree)
+        switch condition {
         case .challenge(let kind):
             // A real challenge ends the run in this browser. Nothing here
             // works around it.
             throw ProbeError.condition("challenge:\(kind.rawValue)")
+        case .gate(let kind):
+            // A dialog asking for a log-in, an age, a location, a payment, or
+            // proof of being human is for a person. It is never closed here.
+            throw ProbeError.condition("gate:\(kind.rawValue)")
+        case .unreadable:
+            throw ProbeError.condition("unreadable")
         case .overlay(let facts):
             // An overlay is page content. It may be closed through its own
-            // close control; anything behind it waits until it is gone.
-            // It blocks only a control it actually covers.
+            // close control; anything it covers waits until it is gone.
             let inside = located.path.starts(with: facts.containerPath)
             if !inside && facts.covers(located.node) {
                 throw ProbeError.condition("overlay-present")
@@ -836,16 +961,26 @@ enum ProbeCLI {
             break
         }
 
-        if let failure = TargetGuard.check(pin: session.pin, observation: session.observation(), forInput: forInput) {
+        let origin = Origin.of(session.webAreaURL) ?? ""
+        let subject = session.isLive ? subjectPolicy(arguments, origin: origin) : nil
+        var pin = session.pin
+        pin.expectedPath = arguments.string("--expect-path")
+        if session.isLive {
+            // A live action is declared for one page. Without that, or on a
+            // page the subject's policy does not list, there is no action.
+            guard let expected = pin.expectedPath, subject?.paths.contains(expected) == true else {
+                throw ProbeError.pin(.offPath)
+            }
+        }
+        if let failure = TargetGuard.check(pin: pin, observation: session.observation(), forInput: forInput) {
             throw ProbeError.pin(failure)
         }
 
         var policy = LiveActionPolicy.standard
-        var state = ProbeState.load(directory, pid: session.pin.pid)
         let signedOut: SignedOutState
         let parity: Bool
         if session.isLive {
-            signedOut = markers(arguments).evaluate(located.tree)
+            signedOut = SignedOutEvaluator.evaluate(located.tree, subject: subject)
             parity = parityEvidence(arguments, bundleID: session.pin.bundleID)
         } else {
             // Local fixtures have no account and need no parity proof, and a
@@ -866,16 +1001,51 @@ enum ProbeCLI {
         let live = LiveSession(
             signedOut: signedOut, fixtureParityPassed: parity, targetValid: true,
             actionsTaken: state.actionsTaken, secondsSinceLastAction: state.secondsSinceLastAction)
-        if case .refuse(let refusal) = policy.decide(actionClass: actionClass, control: located.node, session: live) {
+        let context = ActionContext(
+            control: located.node, path: located.path, condition: condition,
+            isLive: session.isLive, subject: subject)
+        if case .refuse(let refusal) = policy.decide(actionClass: actionClass, context: context, session: live) {
             throw ProbeError.refused(refusal)
         }
+    }
+
+    /// After an overlay's close control is pressed, the overlay must be gone
+    /// and the page must be the same page. If either is not so, the run is
+    /// marked aborted and nothing further is allowed until it is armed again.
+    static func verifyDismissed(_ session: ProbeSession, _ arguments: Arguments, before: Located) -> Bool {
+        Thread.sleep(forTimeInterval: 0.5)
+        let directory = ProbeState.directory(arguments)
+        var problem: String?
+        let nowURL = AXBridge.urlString(AXBridge.copy(session.webArea, "AXURL")) ?? ""
+        let was = URLComponents(string: session.webAreaURL)
+        let now = URLComponents(string: nowURL)
+        if Origin.of(nowURL) != Origin.of(session.webAreaURL) || now?.path != was?.path {
+            problem = "the page changed after the close control was pressed"
+        } else {
+            let (tree, _) = AXBridge.capture(session.webArea, options: CaptureOptions())
+            if case .overlay(let facts) = PageClassifier.standard.classify(tree),
+               case .overlay(let earlier) = PageClassifier.standard.classify(before.tree),
+               facts.containerPath == earlier.containerPath
+            {
+                problem = "the overlay is still there after its close control was pressed"
+            }
+        }
+        if let problem {
+            var state = ProbeState.load(directory, pid: session.pin.pid)
+            state.abortedReason = problem
+            state.save(directory, pid: session.pin.pid)
+            return false
+        }
+        return true
     }
 
     static func lastMomentGuard(_ session: ProbeSession, _ arguments: Arguments) throws {
         if let reason = SafeInput.emergencyStop(stateDirectory: ProbeState.directory(arguments)) {
             throw ProbeError.stopped(reason)
         }
-        if let failure = TargetGuard.check(pin: session.pin, observation: session.observation(), forInput: true) {
+        var pin = session.pin
+        pin.expectedPath = arguments.string("--expect-path")
+        if let failure = TargetGuard.check(pin: pin, observation: session.observation(), forInput: true) {
             throw ProbeError.pin(failure)
         }
     }
@@ -917,6 +1087,10 @@ enum ProbeCLI {
         switch condition {
         case .clear:
             return ["kind": "clear"]
+        case .unreadable:
+            return ["kind": "unreadable"]
+        case .gate(let kind):
+            return ["kind": "gate", "gate": kind.rawValue]
         case .challenge(let kind):
             return ["kind": "challenge", "challenge": kind.rawValue]
         case .overlay(let facts):

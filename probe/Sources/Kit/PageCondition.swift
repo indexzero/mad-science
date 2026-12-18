@@ -1,22 +1,40 @@
 import Foundation
 
-/// Why a live run must stop in a browser.
+/// The site, or something in front of it, is refusing or testing the browser.
 public enum ChallengeKind: String, Equatable, Sendable, Codable, CaseIterable {
     case botCheck = "bot-check"
     case accessDenied = "access-denied"
     case geoBlock = "geo-block"
+    case rateLimit = "rate-limit"
+}
+
+/// A dialog that asks for something only a person may give.
+public enum GateKind: String, Equatable, Sendable, Codable, CaseIterable {
+    case logIn = "log-in"
+    case ageOrIdentity = "age-or-identity"
+    case location
+    case payment
+    case secureField = "secure-field"
 }
 
 /// An in-page overlay: ordinary page content that sits over the page.
 public struct OverlayFacts: Equatable, Sendable {
     /// Child-index path of the overlay container from the web area.
     public var containerPath: [Int]
-    /// Path of a control that closes it without accepting anything.
+    /// Path of the one control that closes it without accepting anything, or
+    /// nil when no control, or more than one, qualifies.
     public var closeControlPath: [Int]?
     /// True when the overlay also offers an accept, claim, or consent control.
     public var hasAcceptControl: Bool
     /// Where the overlay sits on screen, when the browser reports it.
     public var frame: AXNode.Frame?
+
+    public init(containerPath: [Int], closeControlPath: [Int]?, hasAcceptControl: Bool, frame: AXNode.Frame?) {
+        self.containerPath = containerPath
+        self.closeControlPath = closeControlPath
+        self.hasAcceptControl = hasAcceptControl
+        self.frame = frame
+    }
 
     /// Whether the overlay actually covers a control. An overlay elsewhere
     /// on the page does not block a control it does not cover.
@@ -31,105 +49,116 @@ public struct OverlayFacts: Equatable, Sendable {
 public enum PageCondition: Equatable, Sendable {
     /// Nothing in the way.
     case clear
-    /// A bot, integrity, or geolocation control, or an access-denied page.
-    /// The run stops. Nothing works around it.
+    /// A bot, integrity, rate, or geolocation control, or an access-denied
+    /// page. The run stops. Nothing works around it.
     case challenge(ChallengeKind)
+    /// A dialog asking for a log-in, an age or identity, a location, a
+    /// payment, a password, or proof of being human. The run stops and the
+    /// dialog is left for a person. It is never closed by the probe.
+    case gate(GateKind)
     /// A promotional, sales, cookie, or similar overlay. It is page content:
     /// close it through its own close control, record it, and continue.
     case overlay(OverlayFacts)
+    /// The page is empty, or part of what must be read was cut off.
+    case unreadable
 }
 
-/// Tells a real challenge from an ordinary overlay.
+/// Tells a challenge, a gate, and an ordinary overlay apart.
 ///
-/// The two must not be confused in either direction. A sales pop-up is not a
-/// block, and a block is not a pop-up to be clicked through.
+/// None may be mistaken for another. A sales pop-up is not a block. A block
+/// is not a pop-up to be clicked through. A dialog that asks for a log-in or
+/// a location is neither: it waits for a person.
 public struct PageClassifier: Equatable, Sendable, Codable {
+    /// Wordings that only a bot check uses.
     public var botCheckPhrases: [String]
+    /// Wordings a help page or a cookie notice may also use. They count
+    /// only in a page title or a heading.
+    public var weakBotCheckPhrases: [String]
     public var accessDeniedPhrases: [String]
     public var geoBlockPhrases: [String]
-    /// A page with at most this many nodes counts as a bare interstitial.
-    public var sparsePageNodeLimit: Int
+    public var rateLimitPhrases: [String]
+    /// Whole words that name a captcha vendor's frame.
+    public var captchaFrameWords: [String]
+    /// A page with at most this many ordinary controls is a bare page.
+    public var barePageControlLimit: Int
+    /// A page with at most this many, and no main region, is a sparse page.
+    public var sparsePageControlLimit: Int
     public var policy: LiveActionPolicy
-
-    public init(
-        botCheckPhrases: [String],
-        accessDeniedPhrases: [String],
-        geoBlockPhrases: [String],
-        sparsePageNodeLimit: Int,
-        policy: LiveActionPolicy
-    ) {
-        self.botCheckPhrases = botCheckPhrases
-        self.accessDeniedPhrases = accessDeniedPhrases
-        self.geoBlockPhrases = geoBlockPhrases
-        self.sparsePageNodeLimit = sparsePageNodeLimit
-        self.policy = policy
-    }
 
     public static let standard = PageClassifier(
         botCheckPhrases: [
-            "verify you are human", "verify you are a human", "verifying you are human",
-            "are you a robot", "i am not a robot", "i m not a robot", "captcha",
-            "press and hold", "press hold", "security check", "checking your browser",
-            "unusual activity", "automated access", "automated queries",
+            "verify you are human", "verify you are a human", "verify youre human",
+            "verify youre a human", "verifying you are human", "confirm you are human",
+            "confirm you are a human", "confirm youre human", "confirm youre a human",
+            "are you a robot", "are you human", "i am not a robot", "im not a robot",
+            "not a robot", "not a bot", "press and hold", "press hold",
+            "security verification", "checking your browser", "automated queries",
+            "pardon our interruption", "think you were a bot", "you are a bot",
         ],
+        weakBotCheckPhrases: ["captcha", "security check", "unusual activity", "automated access"],
         accessDeniedPhrases: [
             "access denied", "403 forbidden", "you have been blocked", "request blocked",
-            "request was blocked", "you don t have permission to access",
+            "request was blocked", "you dont have permission to access", "access to this page has been denied",
         ],
         geoBlockPhrases: [
             "not available in your location", "not available in your region",
             "not available in your state", "not available in your country",
-            "unable to verify your location", "location could not be verified",
-            "restricted territory", "outside of a permitted",
+            "isnt available in your state", "isnt available in your location",
+            "isnt available in your region", "isnt available in your country",
+            "unavailable in your location", "unavailable in your state",
+            "unable to verify your location", "cant verify your location",
+            "cannot verify your location", "location could not be verified",
+            "restricted territory", "restricted location", "outside of a permitted",
         ],
-        sparsePageNodeLimit: 120,
+        rateLimitPhrases: ["too many requests", "rate limit exceeded", "rate limited", "429"],
+        captchaFrameWords: ["recaptcha", "hcaptcha", "turnstile", "arkose", "funcaptcha", "datadome", "captcha"],
+        barePageControlLimit: 5,
+        sparsePageControlLimit: 25,
         policy: .standard)
+
+    // What a gate dialog says. A "strong" wording is one only a gate uses:
+    // it counts anywhere in the dialog. A "weak" word also turns up in the
+    // small print of a sales pop-up ("21+", "deposit required"), so it
+    // counts only in the dialog's own name or in a heading inside it.
+    static let humanPhrases = ["human", "robot", "captcha", "press and hold", "not a bot", "are you a bot"]
+    static let ageIdentityStrong = [
+        "verify your age", "verify your identity", "confirm your age", "confirm your identity",
+        "are you 21", "are you 18", "are you over", "are you of legal", "date of birth",
+        "enter your birthday", "social security", "upload id", "upload your id", "photo id",
+    ]
+    static let ageIdentityWeak = [
+        "age", "identity", "21 or older", "18 or older", "birthday", "ssn", "id check", "kyc",
+    ]
+    static let locationStrong = [
+        "location required", "location services", "enable location", "turn on location",
+        "share your location", "verify your location", "allow location", "location access",
+        "confirm your location", "geolocation", "locate me", "where you are",
+    ]
+    static let locationWeak = ["location"]
+    static let logInStrong = [
+        "log in to continue", "login to continue", "sign in to continue", "please log in",
+        "please sign in", "session expired", "session has expired", "you have been logged out",
+        "log in required", "login required", "sign in required", "enter your password",
+    ]
+    static let logInWeak = ["log in", "login", "sign in", "signin", "password"]
+    static let paymentStrong = [
+        "deposit now", "deposit to continue", "add funds", "add money", "card number",
+        "payment method", "payment required", "insufficient funds", "billing address",
+    ]
+    static let paymentWeak = ["deposit", "payment", "billing", "cashier"]
 
     public static let dialogSubroles: Set<String> = [
         "AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSystemDialog",
     ]
     public static let dialogRoles: Set<String> = ["AXSheet", "AXDialog"]
+    static let controlRoles: Set<String> = [
+        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+        "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSlider",
+    ]
 
     static func isDialog(_ node: AXNode) -> Bool {
         dialogRoles.contains(node.role) || node.subrole.map(dialogSubroles.contains) == true
     }
-
-    public func classify(_ webArea: AXNode) -> PageCondition {
-        if let kind = challenge(in: webArea) { return .challenge(kind) }
-        if let overlay = overlay(in: webArea) { return .overlay(overlay) }
-        return .clear
-    }
-
-    // MARK: Challenges
-
-    /// A challenge phrase counts only where it dominates the page: on a bare
-    /// interstitial, in the page's main heading or title, or in a dialog.
-    /// The same words in a footer disclaimer on a full page do not count.
-    func challenge(in webArea: AXNode) -> ChallengeKind? {
-        let sparse = webArea.nodeCount <= sparsePageNodeLimit
-        var prominent: [String] = [webArea.name]
-        prominent += webArea.all { $0.role == "AXHeading" }.map { $0.node.descriptiveText(limit: 200) }
-        prominent += webArea.all { Self.isDialog($0) && Self.isOnScreen($0) }
-            .map { $0.node.descriptiveText(limit: 400) }
-        let scope = sparse ? [webArea.descriptiveText(limit: 2000)] + prominent : prominent
-
-        func matches(_ phrases: [String]) -> Bool {
-            scope.contains { PhraseMatcher.contains($0, anyOf: phrases) }
-        }
-        if matches(botCheckPhrases) { return .botCheck }
-        if matches(accessDeniedPhrases) { return .accessDenied }
-        if matches(geoBlockPhrases) { return .geoBlock }
-        // A challenge widget in a frame is a challenge wherever it sits.
-        let frames = webArea.all { $0.role == "AXWebArea" || $0.subrole == "AXIFrame" || $0.role == "AXScrollArea" }
-        for frame in frames where !frame.path.isEmpty {
-            if PhraseMatcher.contains(frame.node.name, anyOf: ["captcha", "recaptcha", "hcaptcha", "challenge"]) {
-                return .botCheck
-            }
-        }
-        return nil
-    }
-
-    // MARK: Overlays
 
     /// A dialog that takes up no room on screen is not in anyone's way. Sites
     /// leave such elements in the tree permanently; treating one as an
@@ -139,30 +168,203 @@ public struct PageClassifier: Equatable, Sendable, Codable {
         return frame.width >= 24 && frame.height >= 24
     }
 
-    func overlay(in webArea: AXNode) -> OverlayFacts? {
-        guard let dialog = webArea.first(where: { Self.isDialog($0) && Self.isOnScreen($0) }) else { return nil }
-        let controls = dialog.node.all { $0.isInteractive && !$0.isTextEntry }
-        var closePath: [Int]?
-        var hasAccept = false
-        for control in controls {
-            let text = control.node.descriptiveText(limit: 120)
-            let accepts = PhraseMatcher.contains(text, anyOf: policy.acceptPhrases)
-                || PhraseMatcher.equals(text, anyOf: policy.acceptExact)
-            let refused = PhraseMatcher.contains(text, anyOf: policy.refusedPhrases)
-            if accepts || refused {
-                hasAccept = hasAccept || accepts
-                continue
-            }
-            let closes = PhraseMatcher.contains(text, anyOf: policy.closePhrases)
-                || PhraseMatcher.equals(text, anyOf: policy.closeExact)
-            if closes, closePath == nil {
-                closePath = dialog.path + control.path
+    public func classify(_ webArea: AXNode) -> PageCondition {
+        // An empty page cannot be judged clear.
+        let pageText = webArea.policyText(limit: 12000)
+        if webArea.children.isEmpty || (pageText.isTextless && webArea.nodeCount <= 3) { return .unreadable }
+
+        if let kind = challenge(in: webArea, pageText: pageText) { return .challenge(kind) }
+
+        // Every dialog on screen is judged, not only the first: a gate
+        // behind or in front of a sales pop-up is still a gate.
+        let dialogs = webArea.all { Self.isDialog($0) && Self.isOnScreen($0) }
+        guard !dialogs.isEmpty else { return .clear }
+        // A dialog that was cut off might be anything.
+        if dialogs.contains(where: { $0.node.subtreeTruncated }) { return .unreadable }
+        for dialog in dialogs {
+            if let kind = challenge(inDialog: dialog.node) { return .challenge(kind) }
+        }
+        for dialog in dialogs {
+            if let gate = gate(for: dialog.node) { return .gate(gate) }
+        }
+        // The last one in document order is the one on top.
+        let top = dialogs[dialogs.count - 1]
+        return .overlay(overlay(for: top.node, at: top.path))
+    }
+
+    // MARK: Challenges
+
+    private func strongKind(matching text: String) -> ChallengeKind? {
+        if PhraseMatcher.contains(text, anyOf: botCheckPhrases) { return .botCheck }
+        if PhraseMatcher.contains(text, anyOf: accessDeniedPhrases) { return .accessDenied }
+        if PhraseMatcher.contains(text, anyOf: geoBlockPhrases) { return .geoBlock }
+        if PhraseMatcher.contains(text, anyOf: rateLimitPhrases) { return .rateLimit }
+        return nil
+    }
+
+    private func titleKind(matching text: String) -> ChallengeKind? {
+        if let strong = strongKind(matching: text) { return strong }
+        return PhraseMatcher.contains(text, anyOf: weakBotCheckPhrases) ? .botCheck : nil
+    }
+
+    /// A challenge is a page that has been replaced by the challenge, a real
+    /// captcha frame, an alert that says access is refused, or a line of the
+    /// page that opens with "Access denied". The same words in a help
+    /// heading, a promo's small print, or a footer on an ordinary page are
+    /// not a challenge.
+    func challenge(in webArea: AXNode, pageText: PolicyText) -> ChallengeKind? {
+        let controls = webArea.all { Self.controlRoles.contains($0.role) }.count
+        let bare = controls <= barePageControlLimit
+        let hasMain = webArea.first { $0.subrole == "AXLandmarkMain" } != nil
+        let sparse = bare || (!hasMain && controls <= sparsePageControlLimit)
+
+        // A bare page: a strong wording anywhere on it.
+        if bare, let found = strongKind(matching: webArea.name + " " + pageText.content) { return found }
+
+        // A bare or sparse page: any wording in its title or a heading.
+        if sparse {
+            if let found = titleKind(matching: webArea.name) { return found }
+            for heading in webArea.all(where: { $0.role == "AXHeading" }) {
+                if let found = titleKind(matching: heading.node.policyText().content) { return found }
             }
         }
+
+        // On any page: an alert that is not a dialog and says access is
+        // refused here, and a line of text that opens with a refusal. Text
+        // inside a link is a pointer to somewhere else, not a refusal.
+        var found: ChallengeKind?
+        func visit(_ node: AXNode, insideLink: Bool) {
+            guard found == nil else { return }
+            if node.subrole == "AXApplicationAlert" || node.live == "assertive" {
+                let text = node.policyText().content
+                if PhraseMatcher.contains(text, anyOf: accessDeniedPhrases) { found = .accessDenied }
+                else if PhraseMatcher.contains(text, anyOf: geoBlockPhrases) { found = .geoBlock }
+            }
+            if !insideLink, node.role == "AXStaticText", let text = node.text {
+                if PhraseMatcher.startsWith(String(text.prefix(200)), anyOf: accessDeniedPhrases) {
+                    found = .accessDenied
+                }
+            }
+            for child in node.children { visit(child, insideLink: insideLink || node.role == "AXLink") }
+        }
+        visit(webArea, insideLink: false)
+        if let found { return found }
+
+        // A captcha vendor's frame, when it is large enough to be the
+        // challenge itself. A vendor's small badge is on many ordinary pages.
+        for frame in webArea.all(where: { ($0.subrole == "AXIFrame" || $0.role == "AXWebArea") }) where !frame.path.isEmpty {
+            let words = Set(PhraseMatcher.words(frame.node.name))
+            guard captchaFrameWords.contains(where: words.contains) else { continue }
+            guard let size = frame.node.frame, size.width >= 280, size.height >= 60 else { continue }
+            return .botCheck
+        }
+        return nil
+    }
+
+    /// A dialog that is itself the challenge: a bot check wherever it says
+    /// so, and a refusal of access or of the visitor's location when the
+    /// dialog is an alert or says so in its own name or a heading. A sales
+    /// pop-up whose small print mentions a state is not one.
+    func challenge(inDialog dialog: AXNode) -> ChallengeKind? {
+        let all = dialog.policyText().content
+        if PhraseMatcher.contains(all, anyOf: Self.humanPhrases)
+            || PhraseMatcher.contains(all, anyOf: botCheckPhrases)
+        {
+            return .botCheck
+        }
+        let isAlert = dialog.subrole == "AXApplicationAlertDialog"
+        let scope = isAlert ? all : Self.headingText(of: dialog)
+        if PhraseMatcher.contains(scope, anyOf: accessDeniedPhrases) { return .accessDenied }
+        if PhraseMatcher.contains(scope, anyOf: geoBlockPhrases) { return .geoBlock }
+        if PhraseMatcher.contains(scope, anyOf: rateLimitPhrases.filter { $0 != "429" }) { return .rateLimit }
+        return nil
+    }
+
+    // MARK: Gates
+
+    /// The dialog's own name and the headings inside it.
+    static func headingText(of dialog: AXNode) -> String {
+        var parts = [dialog.name]
+        for heading in dialog.all(where: { $0.role == "AXHeading" }) {
+            parts.append(heading.node.policyText(limit: 400).content)
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// What the dialog asks for, if it asks for something only a person may
+    /// give.
+    func gate(for dialog: AXNode) -> GateKind? {
+        if dialog.first(where: { $0.isSecure }) != nil { return .secureField }
+        let all = dialog.policyText().content
+        let heading = Self.headingText(of: dialog)
+        func asks(_ strong: [String], _ weak: [String]) -> Bool {
+            PhraseMatcher.contains(all, anyOf: strong) || PhraseMatcher.contains(heading, anyOf: weak)
+        }
+        if asks(Self.ageIdentityStrong, Self.ageIdentityWeak)
+            || heading.range(of: #"\b(18|21)\s?\+"#, options: .regularExpression) != nil
+        {
+            return .ageOrIdentity
+        }
+        if asks(Self.locationStrong, Self.locationWeak) { return .location }
+        if asks(Self.logInStrong, Self.logInWeak) { return .logIn }
+        if asks(Self.paymentStrong, Self.paymentWeak) { return .payment }
+        // A field that asks for something the probe never gives.
+        for field in dialog.all(where: { $0.isTextEntry }) {
+            let text = field.node.policyText()
+            guard policy.isRefused(text) else { continue }
+            if PhraseMatcher.contains(text.everything, anyOf: Self.paymentWeak + ["card", "pay"]) { return .payment }
+            if PhraseMatcher.contains(text.everything, anyOf: Self.logInWeak + ["account"]) { return .logIn }
+            return .ageOrIdentity
+        }
+        return nil
+    }
+
+    // MARK: Overlays
+
+    func overlay(for dialog: AXNode, at path: [Int]) -> OverlayFacts {
+        var explicit: [[Int]] = []
+        var declines: [[Int]] = []
+        var textless: [[Int]] = []
+        var textlessQualifies: [[Int]: Bool] = [:]
+        var hasAccept = false
+        let pressable = dialog.all { $0.actions.contains("AXPress") || Self.controlRoles.contains($0.role) }
+        for control in pressable where !control.path.isEmpty {
+            let text = control.node.policyText()
+            if policy.isAcceptStyle(text) || policy.isRefused(text) {
+                hasAccept = true
+                continue
+            }
+            let candidate = policy.closeCandidate(control.node)
+            if text.isTextless, text.complete {
+                // Every pressable thing with no text counts, whether or not
+                // it could be the close control. A pressable wrapper and the
+                // pressable thing inside it are one control: keep the
+                // innermost.
+                textless.removeAll { control.path.starts(with: $0) }
+                textless.append(control.path)
+                textlessQualifies[control.path] = candidate.qualifies
+                continue
+            }
+            guard candidate.qualifies else { continue }
+            if candidate.explicit { explicit.append(control.path) } else { declines.append(control.path) }
+        }
+        // A control named "Close" or with a close glyph, first. Failing
+        // that, a decline such as "No thanks". Each of these was identified
+        // by what it says, so the first in the page's order will do. Failing
+        // both, a control with no text, and then only when it is the one
+        // such control in the overlay: two leave no way to tell them apart.
+        var close: [Int]?
+        if let first = explicit.first {
+            close = first
+        } else if let first = declines.first {
+            close = first
+        } else if textless.count == 1, textlessQualifies[textless[0]] == true {
+            close = textless[0]
+        }
         return OverlayFacts(
-            containerPath: dialog.path,
-            closeControlPath: closePath,
+            containerPath: path,
+            closeControlPath: close.map { path + $0 },
             hasAcceptControl: hasAccept,
-            frame: dialog.node.frame)
+            frame: dialog.frame)
     }
 }

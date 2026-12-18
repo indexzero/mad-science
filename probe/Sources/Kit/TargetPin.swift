@@ -9,12 +9,20 @@ public struct TargetPin: Equatable, Sendable, Codable {
     public var windowID: UInt32
     /// Exact origins, for example `http://127.0.0.1:41731`.
     public var allowedOrigins: [String]
+    /// The exact pathname the action was declared for. When set, the pinned
+    /// web area must still show it: a navigation inside the origin, a
+    /// redirect to another page, or a switch to another tab invalidates the
+    /// target just as leaving the origin does.
+    public var expectedPath: String?
 
-    public init(bundleID: String, pid: Int32, windowID: UInt32, allowedOrigins: [String]) {
+    public init(
+        bundleID: String, pid: Int32, windowID: UInt32, allowedOrigins: [String], expectedPath: String? = nil
+    ) {
         self.bundleID = bundleID
         self.pid = pid
         self.windowID = windowID
         self.allowedOrigins = allowedOrigins
+        self.expectedPath = expectedPath
     }
 }
 
@@ -58,6 +66,7 @@ public enum PinFailure: String, Equatable, Sendable, Codable, CaseIterable {
     case systemDialog = "system-dialog"
     case noWebArea = "no-web-area"
     case offOrigin = "off-origin"
+    case offPath = "off-path"
 }
 
 public enum TargetGuard {
@@ -83,6 +92,9 @@ public enum TargetGuard {
             return .noWebArea
         }
         guard pin.allowedOrigins.contains(origin) else { return .offOrigin }
+        if let expected = pin.expectedPath {
+            guard URLComponents(string: text)?.path == expected else { return .offPath }
+        }
         return nil
     }
 }
@@ -95,9 +107,16 @@ public enum Origin {
         guard let components = URLComponents(string: urlText),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
-              let host = components.host?.lowercased(), !host.isEmpty,
+              // The encoded form: an international name stays in its ASCII
+              // spelling, so two spellings of one host compare equal.
+              let host = (components.encodedHost ?? components.host)?.lowercased(), !host.isEmpty,
               components.user == nil, components.password == nil
         else { return nil }
+        // A host is letters, digits, hyphens, and dots, or a bracketed IPv6
+        // address. A wildcard or any other character is not a host.
+        let plain = host.range(of: #"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.?$"#, options: .regularExpression) != nil
+        let ipv6 = host.range(of: #"^\[[0-9a-f:.]+\]$"#, options: .regularExpression) != nil
+        guard plain || ipv6 else { return nil }
         let defaultPort = scheme == "https" ? 443 : 80
         if let port = components.port, port != defaultPort {
             return "\(scheme)://\(host):\(port)"

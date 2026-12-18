@@ -351,7 +351,10 @@ async function trial(rule, channel) {
   row.exposed = { role: ready.element.role, subrole: ready.element.subrole ?? null, named: ready.element.name !== '', actions: ready.element.actions };
   const before = statusText();
 
-  const element = ['--dom-id', domID, '--action-class', actionClass];
+  // Every input is declared for one page. If the browser is showing another
+  // page by the time the input would be sent, the probe refuses.
+  const onPage = ['--expect-path', pagePath(rule)];
+  const element = ['--dom-id', domID, '--action-class', actionClass, ...onPage];
   let action;
   if (channel === 'ax-press') {
     action = await act('press', [...target(), ...element]);
@@ -363,14 +366,14 @@ async function trial(rule, channel) {
   } else {
     const arming = ensureArmed();
     if (!arming.ok) return { ...row, pass: false, outcome: 'could-not-arm', detail: arming.error };
-    let reach = probe('tab-to', [...target(), '--dom-id', domID, '--max', '25']);
+    let reach = probe('tab-to', [...target(), '--dom-id', domID, '--max', '25', ...onPage]);
     row.tab = { reached: reach.reached === true, tabs: reach.tabs ?? null, optionTab: false, leftDocument: reach.leftDocument ?? null };
     if (reach.ok && !reach.reached && browser === 'safari') {
       // Safari moves Tab focus to every control only with Option held,
       // unless its "Press Tab to highlight each item" setting is on.
       await openFresh(pagePath(rule));
       await waitForElement(domID);
-      reach = probe('tab-to', [...target(), '--dom-id', domID, '--max', '25', '--option-tab']);
+      reach = probe('tab-to', [...target(), '--dom-id', domID, '--max', '25', '--option-tab', ...onPage]);
       row.tab = { reached: reach.reached === true, tabs: reach.tabs ?? null, optionTab: true, leftDocument: reach.leftDocument ?? null };
     }
     if (!reach.ok) return { ...row, pass: false, outcome: 'tab-failed', detail: reach.error };

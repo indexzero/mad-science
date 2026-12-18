@@ -74,6 +74,8 @@ struct A11yProbeMain {
                        (--dom-id <id> | --role <r> --name <n> | --dom-class <c> --index N)
               focused  --bundle <id> --origin <origin>
               diff     --left <capture.json> --right <capture.json> [--limit N]
+              judge    --capture <capture.json> [--subject-policy file]
+                       (reads a file only; prints the policy's decisions as counts)
 
             Input (pinned target only; checked against the action policy first):
               arm      --bundle <id> --origin <origin> [--no-wait]
@@ -85,7 +87,8 @@ struct A11yProbeMain {
               type     <target> <element> [--text <digits>]
 
             A loopback origin is a local fixture. Any other origin is a live subject and
-            also needs --parity <file> and a verified signed-out page.
+            also needs --parity <file>, --expect-path <path>, a reviewed policy file at
+            rules/subjects/<host>.policy.json, and a page that file verifies as signed out.
             Stop any run by holding Control+Option+Command or creating var/probe-state/STOP.
 
             """.utf8))
