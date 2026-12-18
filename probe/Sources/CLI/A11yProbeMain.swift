@@ -50,8 +50,11 @@ struct A11yProbeMain {
             Self.printPermissionStatus(automation: automation)
         case "verify-safari-javascript":
             Self.verifySafariJavaScript()
-        default:
+        case "help", "--help", "-h":
             Self.printUsageAndExit()
+        default:
+            // Observation and action commands. Each prints one JSON object.
+            Foundation.exit(ProbeCLI.run(Array(CommandLine.arguments.dropFirst())))
         }
     }
 
@@ -60,6 +63,28 @@ struct A11yProbeMain {
             """
             usage: A11yProbe permissions | request-accessibility | request-screen-recording |
                    request-safari-automation | verify-safari-javascript
+
+            Read-only (never changes focus or sends input):
+              browsers
+              targets  --bundle <id>
+              observe  --bundle <id> --origin <origin>[,<origin>] [--pid N] [--window N]
+                       [--out file] [--scope webarea|window] [--max-depth N] [--max-nodes N]
+                       [--include-values] [--markers file]
+              locate   --bundle <id> --origin <origin> (--dom-id <id> | --role <r> --name <n>)
+              focused  --bundle <id> --origin <origin>
+
+            Input (pinned target only; checked against the action policy first):
+              arm      --bundle <id> --origin <origin> [--no-wait]
+              press    <target> <element> --action-class <class>
+              click    <target> <element> --action-class <class>
+              tab-to   <target> <element> [--max N] [--option-tab]
+              key      <target> <element> --action-class <class> --key return|space
+              type     <target> <element> [--text <digits>]
+
+            A loopback origin is a local fixture. Any other origin is a live subject and
+            also needs --parity <file> and a verified signed-out page.
+            Stop any run by holding Control+Option+Command or creating var/probe-state/STOP.
+
             """.utf8))
         Foundation.exit(64)
     }

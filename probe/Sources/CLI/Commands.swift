@@ -1,0 +1,768 @@
+import A11yProbeKit
+import AppKit
+import ApplicationServices
+import AXorcist
+import Foundation
+
+// MARK: Arguments
+
+struct Arguments {
+    static let flagNames: Set<String> = ["--include-values", "--option-tab", "--no-wait"]
+
+    let command: String
+    private var values: [String: [String]] = [:]
+    private var flags: Set<String> = []
+
+    init(_ argv: [String]) throws {
+        guard let first = argv.first else { throw ProbeError.usage("missing command") }
+        command = first
+        var index = 1
+        while index < argv.count {
+            let token = argv[index]
+            guard token.hasPrefix("--") else {
+                throw ProbeError.usage("unexpected argument \(token)")
+            }
+            if Self.flagNames.contains(token) {
+                flags.insert(token)
+                index += 1
+                continue
+            }
+            guard index + 1 < argv.count else { throw ProbeError.usage("\(token) needs a value") }
+            values[token, default: []].append(argv[index + 1])
+            index += 2
+        }
+    }
+
+    func string(_ name: String) -> String? { values[name]?.last }
+
+    func list(_ name: String) -> [String] {
+        (values[name] ?? []).flatMap { $0.split(separator: ",").map(String.init) }
+    }
+
+    func require(_ name: String) throws -> String {
+        guard let value = string(name), !value.isEmpty else {
+            throw ProbeError.usage("\(name) is required")
+        }
+        return value
+    }
+
+    func int(_ name: String) -> Int? { string(name).flatMap { Int($0) } }
+
+    func has(_ flag: String) -> Bool { flags.contains(flag) }
+}
+
+// MARK: Selecting one element
+
+struct NodeSelector {
+    var domID: String?
+    var role: String?
+    var name: String?
+
+    init(_ arguments: Arguments) throws {
+        domID = arguments.string("--dom-id")
+        role = arguments.string("--role")
+        name = arguments.string("--name")
+        guard domID != nil || (role != nil && name != nil) else {
+            throw ProbeError.usage("select an element with --dom-id, or with --role and --name")
+        }
+    }
+
+    func matches(_ node: AXNode) -> Bool {
+        if let domID { return node.domIdentifier == domID }
+        guard let role, let name else { return false }
+        return node.role == role && (node.name == name || node.text == name)
+    }
+}
+
+// MARK: Probe state across invocations
+
+/// Each probe invocation is one process, so the action budget and pace are
+/// kept in a small state file. `arm` resets it.
+struct ProbeState: Codable {
+    var actionsTaken = 0
+    var lastActionAt: Double?
+
+    static func directory(_ arguments: Arguments) -> URL {
+        if let path = arguments.string("--state-dir") { return URL(fileURLWithPath: path, isDirectory: true) }
+        if let path = ProcessInfo.processInfo.environment["A11Y_PROBE_STATE"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("var/probe-state", isDirectory: true)
+    }
+
+    static func file(_ directory: URL, pid: Int32) -> URL {
+        directory.appendingPathComponent("session-\(pid).json")
+    }
+
+    static func load(_ directory: URL, pid: Int32) -> ProbeState {
+        guard let data = try? Data(contentsOf: file(directory, pid: pid)),
+              let state = try? JSONDecoder().decode(ProbeState.self, from: data)
+        else { return ProbeState() }
+        return state
+    }
+
+    func save(_ directory: URL, pid: Int32) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(self) {
+            try? data.write(to: Self.file(directory, pid: pid), options: .atomic)
+        }
+    }
+
+    var secondsSinceLastAction: Double? {
+        lastActionAt.map { Date().timeIntervalSince1970 - $0 }
+    }
+}
+
+// MARK: Session
+
+/// One pinned target: an exact application, process, window, and web area
+/// showing an allowed origin.
+@MainActor
+struct ProbeSession {
+    static let systemUIAgents: Set<String> = [
+        "com.apple.coreservices.uiagent", "com.apple.SecurityAgent",
+        "com.apple.UserNotificationCenter", "com.apple.accessibility.universalAccessAuthWarn",
+    ]
+
+    let pin: TargetPin
+    let app: AXUIElement
+    let window: AXUIElement
+    let webArea: AXUIElement
+    let webAreaURL: String
+    let accessibilityRequest: String?
+
+    /// A loopback origin is a local fixture. Anything else is a live subject
+    /// and gets the full live policy. This is derived from the page, never
+    /// from a flag.
+    var isLive: Bool {
+        guard let origin = Origin.of(webAreaURL) else { return true }
+        return !(origin.hasPrefix("http://127.0.0.1:") || origin.hasPrefix("http://localhost:"))
+    }
+
+    static func open(_ arguments: Arguments) throws -> ProbeSession {
+        guard AXIsProcessTrusted() else {
+            throw ProbeError.notPermitted("Accessibility is not granted to this process context")
+        }
+        let bundleID = try arguments.require("--bundle")
+        let requested = arguments.list("--origin")
+        let origins = requested.compactMap { Origin.of($0) }
+        guard !origins.isEmpty, origins.count == requested.count else {
+            throw ProbeError.usage("--origin must list one or more exact http(s) origins")
+        }
+
+        var running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { !$0.isTerminated }
+        if let pid = arguments.int("--pid") {
+            running = running.filter { Int($0.processIdentifier) == pid }
+        }
+        guard running.count == 1, let process = running.first else {
+            throw ProbeError.target(
+                running.isEmpty
+                    ? "\(bundleID) is not running"
+                    : "\(running.count) instances of \(bundleID) are running; pass --pid")
+        }
+        let pid = process.processIdentifier
+        let app = AXBridge.applicationElement(pid: pid, bundleID: bundleID)
+        let request = AXBridge.requestWebAccessibility(app: app, bundleID: bundleID)
+
+        let wantedWindow = arguments.int("--window")
+        var candidates: [WindowFacts] = []
+        // Chromium builds its tree shortly after the first request.
+        let deadline = Date().addingTimeInterval(5)
+        repeat {
+            candidates = AXBridge.windows(of: app).map { AXBridge.facts(for: $0) }.filter { facts in
+                guard let origin = facts.origin, origins.contains(origin) else { return false }
+                if let wantedWindow { return facts.windowID.map { Int($0) } == wantedWindow }
+                return true
+            }
+            if !candidates.isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.4)
+        } while Date() < deadline
+
+        guard candidates.count == 1, let facts = candidates.first,
+              let webArea = facts.webArea, let url = facts.webAreaURL, let windowID = facts.windowID
+        else {
+            throw ProbeError.target(
+                candidates.isEmpty
+                    ? "no window of \(bundleID) shows an allowed origin"
+                    : "\(candidates.count) windows show an allowed origin; pass --window")
+        }
+        AXUIElementSetMessagingTimeout(webArea, AXBridge.messagingTimeout)
+        return ProbeSession(
+            pin: TargetPin(bundleID: bundleID, pid: pid, windowID: windowID, allowedOrigins: origins),
+            app: app, window: facts.element, webArea: webArea, webAreaURL: url,
+            accessibilityRequest: request)
+    }
+
+    func observation() -> TargetObservation {
+        let process = NSRunningApplication(processIdentifier: pin.pid)
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let match = AXBridge.windows(of: app).first { AXBridge.windowID($0) == pin.windowID }
+        let url = match.flatMap { AXBridge.findWebArea(in: $0) }
+            .flatMap { AXBridge.urlString(AXBridge.copy($0, "AXURL")) }
+        let systemUI = frontmost?.bundleIdentifier.map { Self.systemUIAgents.contains($0) } ?? false
+        return TargetObservation(
+            pinnedProcessAlive: process != nil && process?.isTerminated == false,
+            pinnedProcessBundleID: process?.bundleIdentifier,
+            frontmostPID: frontmost?.processIdentifier,
+            pinnedWindowPresent: match != nil,
+            pinnedWindowIsFocused: AXBridge.focusedWindowID(app: app) == pin.windowID,
+            webAreaURL: url,
+            systemDialogPresent: systemUI || (match.map { AXBridge.hasSheet($0) } ?? false))
+    }
+
+    var pinJSON: [String: Any] {
+        [
+            "bundleID": pin.bundleID, "pid": Int(pin.pid), "windowID": Int(pin.windowID),
+            "allowedOrigins": pin.allowedOrigins,
+        ]
+    }
+
+    var pathname: String { URLComponents(string: webAreaURL)?.path ?? "" }
+}
+
+// MARK: Commands
+
+@MainActor
+enum ProbeCLI {
+    struct Located {
+        let node: AXNode
+        let path: [Int]
+        let element: AXUIElement
+        let tree: AXNode
+    }
+
+    static func run(_ argv: [String]) -> Int32 {
+        var result: [String: Any] = [:]
+        var code: Int32 = 0
+        do {
+            let arguments = try Arguments(argv)
+            result = try dispatch(arguments)
+            result["command"] = arguments.command
+            result["ok"] = true
+        } catch let error as ProbeError {
+            result = ["ok": false, "command": argv.first ?? "", "error": error.description, "errorKind": error.kind]
+            switch error {
+            case .usage: code = 64
+            case .refused(let refusal):
+                result["refusal"] = refusal.rawValue
+                code = 2
+            case .pin(let failure):
+                result["pinFailure"] = failure.rawValue
+                code = 2
+            case .stopped, .condition: code = 2
+            case .notPermitted, .target, .failed: code = 1
+            }
+        } catch {
+            result = ["ok": false, "command": argv.first ?? "", "error": "failed: \(error)", "errorKind": "failed"]
+            code = 1
+        }
+        emit(result)
+        return code
+    }
+
+    static func emit(_ object: [String: Any]) {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data("\n".utf8))
+    }
+
+    static func dispatch(_ arguments: Arguments) throws -> [String: Any] {
+        switch arguments.command {
+        case "browsers": return browsers()
+        case "targets": return try targets(arguments)
+        case "observe": return try observe(arguments)
+        case "locate": return try locate(arguments)
+        case "focused": return try focused(arguments)
+        case "arm": return try arm(arguments)
+        case "press": return try press(arguments)
+        case "click": return try click(arguments)
+        case "tab-to": return try tabTo(arguments)
+        case "key": return try key(arguments)
+        case "type": return try type(arguments)
+        default:
+            throw ProbeError.usage(
+                "unknown command \(arguments.command); expected browsers, targets, observe, locate, "
+                    + "focused, arm, press, click, tab-to, key, or type")
+        }
+    }
+
+    // MARK: Read-only commands
+
+    static func browsers() -> [String: Any] {
+        let installed = BrowserInventory.installed().map { browser -> [String: Any] in
+            [
+                "product": browser.product.rawValue, "engine": browser.engine,
+                "bundleID": browser.bundleID, "version": browser.version,
+                "build": browser.build, "path": browser.path,
+            ]
+        }
+        return ["browsers": installed]
+    }
+
+    /// Lists running instances and their windows by ID and origin only. No
+    /// title or path is printed, so this never reveals what a page says.
+    static func targets(_ arguments: Arguments) throws -> [String: Any] {
+        guard AXIsProcessTrusted() else {
+            throw ProbeError.notPermitted("Accessibility is not granted to this process context")
+        }
+        let bundleID = try arguments.require("--bundle")
+        var instances: [[String: Any]] = []
+        for process in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        where !process.isTerminated {
+            let app = AXBridge.applicationElement(pid: process.processIdentifier, bundleID: bundleID)
+            AXBridge.requestWebAccessibility(app: app, bundleID: bundleID)
+            let windows = AXBridge.windows(of: app).map { window -> [String: Any] in
+                let facts = AXBridge.facts(for: window)
+                var entry: [String: Any] = ["hasWebArea": facts.webArea != nil]
+                if let id = facts.windowID { entry["windowID"] = Int(id) }
+                if let origin = facts.origin { entry["origin"] = origin }
+                return entry
+            }
+            instances.append(["pid": Int(process.processIdentifier), "windows": windows])
+        }
+        return ["bundleID": bundleID, "instances": instances]
+    }
+
+    static func observe(_ arguments: Arguments) throws -> [String: Any] {
+        let session = try ProbeSession.open(arguments)
+        var options = CaptureOptions()
+        options.includeValues = arguments.has("--include-values")
+        if let depth = arguments.int("--max-depth") { options.maxDepth = max(1, min(depth, 200)) }
+        if let nodes = arguments.int("--max-nodes") { options.maxNodes = max(1, min(nodes, 50_000)) }
+        let wholeWindow = arguments.string("--scope") == "window"
+
+        let (captured, stats) = AXBridge.capture(wholeWindow ? session.window : session.webArea, options: options)
+        let tree = options.includeValues ? captured : captured.redactedForStorage()
+        let webAreaTree = wholeWindow ? (captured.first { $0.role == "AXWebArea" }?.node ?? captured) : captured
+        let condition = PageClassifier.standard.classify(webAreaTree)
+        let signedOut = markers(arguments).evaluate(webAreaTree)
+
+        var result: [String: Any] = [
+            "pin": session.pinJSON,
+            "origin": Origin.of(session.webAreaURL) ?? "",
+            "path": session.pathname,
+            "live": session.isLive,
+            "nodes": stats.nodes,
+            "truncated": stats.truncated,
+            "seconds": (stats.seconds * 1000).rounded() / 1000,
+            "condition": describe(condition),
+            "signedOut": signedOut.rawValue,
+            "projectionVersion": ProjectedNode.version,
+        ]
+        if let request = session.accessibilityRequest { result["accessibilityRequest"] = request }
+
+        if let out = arguments.string("--out") {
+            let url = URL(fileURLWithPath: out)
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let treeObject = try JSONSerialization.jsonObject(with: try encoder.encode(tree))
+            var document = result
+            document["capturedAt"] = ISO8601DateFormatter().string(from: Date())
+            document["scope"] = wholeWindow ? "window" : "webarea"
+            document["environment"] = environment(session)
+            document["tree"] = treeObject
+            let data = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys])
+            try data.write(to: url, options: .atomic)
+            result["out"] = url.path
+        }
+        return result
+    }
+
+    static func locate(_ arguments: Arguments) throws -> [String: Any] {
+        let session = try ProbeSession.open(arguments)
+        let located = try find(session, try NodeSelector(arguments))
+        return ["pin": session.pinJSON, "element": summary(located.node), "treePath": located.path]
+    }
+
+    static func focused(_ arguments: Arguments) throws -> [String: Any] {
+        let session = try ProbeSession.open(arguments)
+        guard let element = AXBridge.focusedElement(app: session.app) else {
+            return ["pin": session.pinJSON, "focused": NSNull()]
+        }
+        return ["pin": session.pinJSON, "focused": summary(AXBridge.snapshot(element))]
+    }
+
+    // MARK: Arming
+
+    /// The one deliberate step that changes focus. It says what it is about
+    /// to do, waits so a person can stop it, then brings the pinned window
+    /// forward and resets the action budget.
+    static func arm(_ arguments: Arguments) throws -> [String: Any] {
+        try SafeInput.requirePostEventAccess()
+        let session = try ProbeSession.open(arguments)
+        let directory = ProbeState.directory(arguments)
+        let notice = "ARMING: input will go to \(session.pin.bundleID) pid \(session.pin.pid) "
+            + "window \(session.pin.windowID). Hold Control+Option+Command, or create "
+            + "\(directory.appendingPathComponent("STOP").path), to stop.\n"
+        FileHandle.standardError.write(Data(notice.utf8))
+        if !arguments.has("--no-wait") { Thread.sleep(forTimeInterval: 3) }
+        if let reason = SafeInput.emergencyStop(stateDirectory: directory) {
+            throw ProbeError.stopped(reason)
+        }
+        guard AXBridge.bringForward(app: session.app, window: session.window, pid: session.pin.pid) else {
+            throw ProbeError.pin(.notFrontmost)
+        }
+        if let failure = TargetGuard.check(pin: session.pin, observation: session.observation(), forInput: true) {
+            throw ProbeError.pin(failure)
+        }
+        ProbeState().save(directory, pid: session.pin.pid)
+        return ["pin": session.pinJSON, "armed": true]
+    }
+
+    // MARK: Action commands
+
+    static func press(_ arguments: Arguments) throws -> [String: Any] {
+        let session = try ProbeSession.open(arguments)
+        let located = try find(session, try NodeSelector(arguments))
+        let actionClass = try self.actionClass(arguments)
+        // AXPress does not go through the keyboard or pointer, so it does not
+        // need the window in front and takes no focus from the person.
+        try authorize(session, located, actionClass, arguments, forInput: false)
+        guard located.node.actions.contains("AXPress") else {
+            return [
+                "pin": session.pinJSON, "performed": false, "channel": "ax-press",
+                "reason": "no-ax-press-action", "element": summary(located.node),
+            ]
+        }
+        let error = AXBridge.press(located.element)
+        record(session, arguments)
+        // The platform can report cannotComplete after the press was
+        // delivered, so the outcome is judged by its effect, not this code.
+        return [
+            "pin": session.pinJSON, "performed": true, "channel": "ax-press",
+            "axError": Int(error.rawValue), "element": summary(located.node),
+        ]
+    }
+
+    static func click(_ arguments: Arguments) throws -> [String: Any] {
+        try SafeInput.requirePostEventAccess()
+        let session = try ProbeSession.open(arguments)
+        var located = try find(session, try NodeSelector(arguments))
+        let actionClass = try self.actionClass(arguments)
+        try authorize(session, located, actionClass, arguments, forInput: true)
+
+        if located.node.actions.contains("AXScrollToVisible") {
+            AXUIElementPerformAction(located.element, "AXScrollToVisible" as CFString)
+            Thread.sleep(forTimeInterval: 0.3)
+            located = try find(session, try NodeSelector(arguments))
+        }
+        guard let frame = located.node.frame, !frame.isEmpty else {
+            throw ProbeError.target("the element has no on-screen frame")
+        }
+        // Re-check at the last moment: focus can move between the policy
+        // decision and the event.
+        try lastMomentGuard(session, arguments)
+        try SafeInput.click(at: frame.center, pinnedPID: session.pin.pid)
+        record(session, arguments)
+        return [
+            "pin": session.pinJSON, "performed": true, "channel": "pointer",
+            "element": summary(located.node),
+        ]
+    }
+
+    /// Moves keyboard focus with Tab until it lands on the selected element.
+    /// Tab only navigates, so no action class is needed, but the target must
+    /// be armed. Not reaching the element is a result, not an error: it is
+    /// the evidence that the control has no keyboard path.
+    static func tabTo(_ arguments: Arguments) throws -> [String: Any] {
+        try SafeInput.requirePostEventAccess()
+        let session = try ProbeSession.open(arguments)
+        let selector = try NodeSelector(arguments)
+        let limit = max(1, min(arguments.int("--max") ?? 40, 200))
+        let modifiers: CGEventFlags = arguments.has("--option-tab") ? [.maskAlternate] : []
+
+        try lastMomentGuard(session, arguments)
+        // Start from the document, not from browser chrome.
+        AXUIElementSetAttributeValue(session.webArea, "AXFocused" as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.15)
+
+        var stops: [[String: Any]] = []
+        var reached = false
+        for _ in 0..<limit {
+            try lastMomentGuard(session, arguments)
+            try SafeInput.key(.tab, modifiers: modifiers)
+            Thread.sleep(forTimeInterval: 0.15)
+            guard let element = AXBridge.focusedElement(app: session.app) else { continue }
+            let node = AXBridge.snapshot(element)
+            var stop: [String: Any] = ["role": node.role]
+            if let id = node.domIdentifier { stop["domID"] = id }
+            stops.append(stop)
+            if selector.matches(node) {
+                reached = true
+                break
+            }
+        }
+        return [
+            "pin": session.pinJSON, "reached": reached, "tabs": stops.count,
+            "stops": stops, "optionTab": arguments.has("--option-tab"),
+        ]
+    }
+
+    /// Sends Return or Space to the selected element, which must hold
+    /// keyboard focus already.
+    static func key(_ arguments: Arguments) throws -> [String: Any] {
+        try SafeInput.requirePostEventAccess()
+        let session = try ProbeSession.open(arguments)
+        let located = try find(session, try NodeSelector(arguments))
+        let actionClass = try self.actionClass(arguments)
+        let keyName = try arguments.require("--key")
+        let specialKey: SpecialKey
+        switch keyName {
+        case "return": specialKey = .return
+        case "space": specialKey = .space
+        default: throw ProbeError.usage("--key must be return or space")
+        }
+        try authorize(session, located, actionClass, arguments, forInput: true)
+        try requireFocus(session, on: located)
+        try lastMomentGuard(session, arguments)
+        try SafeInput.key(specialKey)
+        record(session, arguments)
+        return [
+            "pin": session.pinJSON, "performed": true, "channel": "keyboard",
+            "key": keyName, "element": summary(located.node),
+        ]
+    }
+
+    /// Types a stake amount into the selected field, which must hold
+    /// keyboard focus. On a live subject the amount is the policy's fixed
+    /// small amount. Nothing is ever submitted.
+    static func type(_ arguments: Arguments) throws -> [String: Any] {
+        try SafeInput.requirePostEventAccess()
+        let session = try ProbeSession.open(arguments)
+        let located = try find(session, try NodeSelector(arguments))
+        try authorize(session, located, .enterStake, arguments, forInput: true)
+        try requireFocus(session, on: located)
+
+        var text = LiveActionPolicy.standard.stakeAmount
+        if !session.isLive, let requested = arguments.string("--text") {
+            guard !requested.isEmpty, requested.count <= 4, requested.allSatisfy(\.isNumber) else {
+                throw ProbeError.usage("--text must be one to four digits")
+            }
+            text = requested
+        }
+        try lastMomentGuard(session, arguments)
+        try SafeInput.type(text)
+        record(session, arguments)
+        return [
+            "pin": session.pinJSON, "performed": true, "channel": "keyboard",
+            "typedDigits": text.count, "element": summary(located.node),
+        ]
+    }
+
+    // MARK: Shared steps
+
+    static func actionClass(_ arguments: Arguments) throws -> LiveActionClass? {
+        guard let text = arguments.string("--action-class") else { return nil }
+        guard let value = LiveActionClass(rawValue: text) else {
+            throw ProbeError.usage(
+                "--action-class must be one of " + LiveActionClass.allCases.map(\.rawValue).joined(separator: ", "))
+        }
+        return value
+    }
+
+    static func markers(_ arguments: Arguments) -> SubjectMarkers {
+        guard let path = arguments.string("--markers"),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let decoded = try? JSONDecoder().decode(SubjectMarkers.self, from: data)
+        else { return .generic }
+        return decoded
+    }
+
+    /// Exactly one element may match, and it must still be the same element
+    /// when it is read again.
+    static func find(_ session: ProbeSession, _ selector: NodeSelector) throws -> Located {
+        let (tree, _) = AXBridge.capture(session.webArea, options: CaptureOptions())
+        let matches = tree.all { selector.matches($0) }
+        guard matches.count == 1, let match = matches.first else {
+            throw ProbeError.target(
+                matches.isEmpty ? "no element matches" : "\(matches.count) elements match; refusing to guess")
+        }
+        guard let element = AXBridge.resolve(root: session.webArea, path: match.path) else {
+            throw ProbeError.target("the element moved during capture")
+        }
+        let fresh = AXBridge.snapshot(element)
+        guard fresh.role == match.node.role, fresh.domIdentifier == match.node.domIdentifier else {
+            throw ProbeError.target("the element changed between capture and action")
+        }
+        var node = match.node
+        node.enabled = fresh.enabled
+        node.focused = fresh.focused
+        node.actions = fresh.actions
+        node.frame = fresh.frame
+        return Located(node: node, path: match.path, element: element, tree: tree)
+    }
+
+    /// Everything that must hold before an action: no emergency stop, no
+    /// challenge, no overlay in the way, a valid pinned target, and a policy
+    /// decision made from what the live control says about itself.
+    static func authorize(
+        _ session: ProbeSession,
+        _ located: Located,
+        _ actionClass: LiveActionClass?,
+        _ arguments: Arguments,
+        forInput: Bool
+    ) throws {
+        let directory = ProbeState.directory(arguments)
+        if let reason = SafeInput.emergencyStop(stateDirectory: directory) {
+            throw ProbeError.stopped(reason)
+        }
+
+        switch PageClassifier.standard.classify(located.tree) {
+        case .challenge(let kind):
+            // A real challenge ends the run in this browser. Nothing here
+            // works around it.
+            throw ProbeError.condition("challenge:\(kind.rawValue)")
+        case .overlay(let facts):
+            // An overlay is page content. It may be closed through its own
+            // close control; anything behind it waits until it is gone.
+            let inside = located.path.starts(with: facts.containerPath)
+            if !(inside && actionClass == .dismissOverlay) && !inside {
+                throw ProbeError.condition("overlay-present")
+            }
+        case .clear:
+            break
+        }
+
+        if let failure = TargetGuard.check(pin: session.pin, observation: session.observation(), forInput: forInput) {
+            throw ProbeError.pin(failure)
+        }
+
+        var policy = LiveActionPolicy.standard
+        var state = ProbeState.load(directory, pid: session.pin.pid)
+        let signedOut: SignedOutState
+        let parity: Bool
+        if session.isLive {
+            signedOut = markers(arguments).evaluate(located.tree)
+            parity = parityEvidence(arguments, bundleID: session.pin.bundleID)
+        } else {
+            // Local fixtures have no account and need no parity proof, and a
+            // full fixture matrix is many more actions than a live run.
+            signedOut = .signedOut
+            parity = true
+            policy.actionBudget = 2000
+            policy.minimumSecondsBetweenActions = 0.25
+        }
+
+        // Keep an ordinary pace by waiting, rather than failing, when the
+        // previous action was very recent.
+        if let gap = state.secondsSinceLastAction, gap < policy.minimumSecondsBetweenActions {
+            Thread.sleep(forTimeInterval: policy.minimumSecondsBetweenActions - gap)
+            state = ProbeState.load(directory, pid: session.pin.pid)
+        }
+
+        let live = LiveSession(
+            signedOut: signedOut, fixtureParityPassed: parity, targetValid: true,
+            actionsTaken: state.actionsTaken, secondsSinceLastAction: state.secondsSinceLastAction)
+        if case .refuse(let refusal) = policy.decide(actionClass: actionClass, control: located.node, session: live) {
+            throw ProbeError.refused(refusal)
+        }
+    }
+
+    static func lastMomentGuard(_ session: ProbeSession, _ arguments: Arguments) throws {
+        if let reason = SafeInput.emergencyStop(stateDirectory: ProbeState.directory(arguments)) {
+            throw ProbeError.stopped(reason)
+        }
+        if let failure = TargetGuard.check(pin: session.pin, observation: session.observation(), forInput: true) {
+            throw ProbeError.pin(failure)
+        }
+    }
+
+    static func requireFocus(_ session: ProbeSession, on located: Located) throws {
+        guard let focused = AXBridge.focusedElement(app: session.app),
+              CFEqual(focused, located.element)
+        else {
+            throw ProbeError.target("the selected element does not hold keyboard focus")
+        }
+    }
+
+    static func record(_ session: ProbeSession, _ arguments: Arguments) {
+        let directory = ProbeState.directory(arguments)
+        var state = ProbeState.load(directory, pid: session.pin.pid)
+        state.actionsTaken += 1
+        state.lastActionAt = Date().timeIntervalSince1970
+        state.save(directory, pid: session.pin.pid)
+        Thread.sleep(forTimeInterval: 0.35)
+    }
+
+    /// On a live subject, input is allowed only after the fixture parity
+    /// matrix has passed in this same browser. The runner writes that file.
+    static func parityEvidence(_ arguments: Arguments, bundleID: String) -> Bool {
+        guard let path = arguments.string("--parity"),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["bundleID"] as? String == bundleID,
+              object["passed"] as? Bool == true,
+              let stamp = object["completedAt"] as? String,
+              let date = ISO8601DateFormatter().date(from: stamp)
+        else { return false }
+        return Date().timeIntervalSince(date) < 24 * 60 * 60
+    }
+
+    // MARK: Output
+
+    static func describe(_ condition: PageCondition) -> [String: Any] {
+        switch condition {
+        case .clear:
+            return ["kind": "clear"]
+        case .challenge(let kind):
+            return ["kind": "challenge", "challenge": kind.rawValue]
+        case .overlay(let facts):
+            var result: [String: Any] = [
+                "kind": "overlay", "containerPath": facts.containerPath,
+                "hasAcceptControl": facts.hasAcceptControl,
+            ]
+            if let path = facts.closeControlPath { result["closeControlPath"] = path }
+            return result
+        }
+    }
+
+    static func summary(_ node: AXNode) -> [String: Any] {
+        var result: [String: Any] = ["role": node.role, "name": node.name, "actions": node.actions]
+        if let value = node.subrole { result["subrole"] = value }
+        if let value = node.domIdentifier { result["domID"] = value }
+        if let value = node.help { result["help"] = value }
+        if let value = node.enabled { result["enabled"] = value }
+        if let value = node.focused { result["focused"] = value }
+        if let value = node.selected { result["selected"] = value }
+        if let value = node.expanded { result["expanded"] = value }
+        if let value = node.required { result["required"] = value }
+        if let value = node.invalid { result["invalid"] = value }
+        if let value = node.checked { result["checked"] = value }
+        if let value = node.live { result["live"] = value }
+        if let frame = node.frame {
+            result["frame"] = ["x": frame.x, "y": frame.y, "width": frame.width, "height": frame.height]
+        }
+        return result
+    }
+
+    /// The facts every artifact records so it can be reproduced.
+    static func environment(_ session: ProbeSession) -> [String: Any] {
+        var result: [String: Any] = [
+            "locale": Locale.current.identifier,
+            "reducedMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            "macOS": ProcessInfo.processInfo.operatingSystemVersionString,
+        ]
+        if let scale = NSScreen.main?.backingScaleFactor { result["displayScale"] = Double(scale) }
+        if let process = NSRunningApplication(processIdentifier: session.pin.pid),
+           let url = process.bundleURL,
+           let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+        {
+            result["browser"] = [
+                "bundleID": session.pin.bundleID,
+                "version": info["CFBundleShortVersionString"] as? String ?? "",
+                "build": info["CFBundleVersion"] as? String ?? "",
+            ]
+        }
+        let viewport = AXBridge.snapshot(session.webArea).frame
+        if let viewport {
+            result["viewport"] = ["width": viewport.width, "height": viewport.height]
+        }
+        // Page zoom is not exposed through the accessibility API.
+        result["zoom"] = "not-exposed"
+        return result
+    }
+}
