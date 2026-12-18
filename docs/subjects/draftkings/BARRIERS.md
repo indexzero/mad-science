@@ -58,7 +58,26 @@ B1, B2, B5, and B6 are the page: both engines report them identically. B3 and
 B4 are where the engines differ. Blink exposes many more generic containers
 as pressable than WebKit does, and only Blink exposes the stray dialog. A
 repair for B4 is therefore needed for Chrome users and must be a no-op in
-Safari.
+Safari. B4 has a second effect in Chrome: the stray dialog sits inside the
+slip header button (B5), so that button's subtree holds a "confirm" dialog's
+two buttons (`docs/divergences.md`, D9).
+
+## What the action policy allows on this page
+
+Read offline from the same captures with `A11yProbe judge`, under the
+reviewed policy file `rules/subjects/sportsbook.draftkings.com.policy.json`.
+The page reads as signed out in both browsers, by a control with DOM id
+`standardized-header-log-in-button` in the banner landmark.
+
+| Action class | Chrome 159 | Safari 27.2 |
+|---|---|---|
+| add a selection | the 140 odds toggles (B1 and B6) and nothing else | the same 140 |
+| remove a selection | none: no toggle is pressed on a fresh page | none |
+| expand or collapse | none: the slip header is refused (D9) | the slip header |
+| switch tab, type a stake, close an overlay | none declared or present | none |
+
+Every other control on the page, 697 in Chrome and 269 or 270 in Safari, is
+refused under every action class.
 
 What already works in both browsers, so a repair must not disturb it: all
 140 odds controls expose a press action and a pressed state; the page has 9

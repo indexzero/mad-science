@@ -27,10 +27,10 @@ Its logs are kept in `var/archive/2026-11-04-m0/`.
 | Gate | Claim | Command | Raw evidence | Status |
 |---|---|---|---|---|
 | G0 | baseline understood | `./scripts/verify.sh --static`; `./scripts/permissions.sh --verify` | `var/g0/verify-static.log` (exit 0); `var/g0/permissions-verify.txt` (exit 0); `var/g0/git-status.txt` | Pass |
-| G1 | browser foundations accessible; live slip captured read-only | `xcodebuild test`; `node scripts/shell-audit.mjs`; `node scripts/matrix.mjs --browser shell --variant native --channels capture`; `A11yProbe browsers`; `A11yProbe observe` | `var/p1/swift-test-7.log` (27 shell tests, 51 probe tests, exit 0); `var/g1/shell-audit.json` (six controls and four menu key equivalents pass); `var/matrix/shell/native-captures-latest.json` (the shell launches and loads all five pages); `var/matrix/compare/native-shell-vs-safari/` (equivalent); `var/live/draftkings/chrome/`, `var/live/draftkings/safari/` | In progress: the slip holding a selection is not captured yet |
-| G2 | core safe and portable | `pnpm --dir core test`; `pnpm --dir core run check`; two builds | `var/g2/core-test.log` (263 pass; portability ok; identical bundle digest twice) | Tests pass; independent review in progress |
-| G3 | three adapters conform; manifests least-privileged | `node --test fixtures/` | `var/g3/fixtures-test.log` (136 pass) | In progress: adapters not yet verified |
-| G4 | pointer, keyboard, and `AXPress` equivalent | `node scripts/matrix.mjs --browser <b> --variant <v>` | `var/matrix/chrome/native-latest.json`; `var/matrix/safari/native-latest.json`; `var/matrix/chrome/barrier-latest.json` | In progress: native pages done in both browsers; repaired pages and the live slip are not run yet |
+| G1 | browser foundations accessible; live slip captured read-only | `xcodebuild test`; `node scripts/shell-audit.mjs`; `node scripts/matrix.mjs --browser shell --variant native --channels capture`; `A11yProbe browsers`; `A11yProbe observe` | `var/p1/swift-test-8.log` (27 shell tests, 77 probe tests, exit 0); `var/g1/shell-audit.json` (six controls and four menu key equivalents pass); `var/matrix/shell/native-captures-latest.json` (the shell launches and loads all five pages); `var/matrix/compare/native-shell-vs-safari/` (equivalent); `var/live/draftkings/chrome/`, `var/live/draftkings/safari/` | In progress: the slip holding a selection is not captured yet |
+| G2 | core safe and portable | `pnpm --dir core test`; `pnpm --dir core run check`; two builds | `var/g2/core-test.log` (263 pass; portability ok; identical bundle digest twice) | Tests pass. The independent review failed it: nine major findings in the core and four blockers in the probe's action policy. The policy is rebuilt (see below); the core fixes and a fresh re-review of both are in progress |
+| G3 | three adapters conform; manifests least-privileged | `./scripts/verify.sh --static` | `var/verify/summary.txt` (17 of 17 steps): core 263, fixtures 136, scripts 271, adapters 410, Safari packaging 449, Swift 104 | In progress: both extensions build and pass their static checks, and the conformance suite runs every fixture page through both builds and the shell's host form with the same events and DOM. Neither extension has been loaded in a browser yet |
+| G4 | pointer, keyboard, and `AXPress` equivalent | `node scripts/matrix.mjs --browser <b> --variant <v>` | `var/matrix/chrome/native-latest.json`; `var/matrix/safari/native-latest.json`; `var/matrix/chrome/barrier-latest.json` | In progress: native and broken pages done in both browsers; repaired pages and the live slip are not run yet |
 | G5 | browser differences accounted for | `A11yProbe diff --left <capture> --right <capture>` | `docs/divergences.md` (eight measured rows); `var/matrix/compare/native/` (Safari against Chrome, every difference explained) | In progress: repaired pages and the repaired live slip are not compared yet |
 | G6 | complete | `./scripts/verify.sh` | — | Pending |
 
@@ -75,6 +75,42 @@ stateless disclosure are operable; their barrier is a missing name and a
 missing state, which a keyboard user can press but a VoiceOver user cannot
 identify.
 
+### The odds grid, broken page, both browsers
+
+Fixture 12 is the barrier measured on the live sportsbook, rebuilt with
+invented teams: twelve price toggles named by price alone. They are real
+buttons, so every channel operates them. What is missing is the name.
+
+| Browser | `AXPress` | Pointer | Space | Return |
+|---|---|---|---|---|
+| Chrome 159 | works | works | works | works |
+| Safari 27.2 | works | works | works | works |
+
+Evidence: `var/matrix/chrome/barrier-latest.json`,
+`var/matrix/safari/barrier-latest.json`, run with
+`--fixtures fixture-odds-grid`. The table-based reference page for this
+fixture is not measured yet (see the table finding below).
+
+## The action policy, read against the live page
+
+`A11yProbe judge --capture <file>` runs the action policy over a saved
+capture and prints counts only. On the signed-out captures of
+`https://sportsbook.draftkings.com` taken on 2026-12-18:
+
+| | Chrome 159 | Safari 27.2 |
+|---|---|---|
+| Page condition | clear | clear |
+| Signed out, by the declared marker | yes | yes |
+| Controls judged | 837 | 410 |
+| Allowed for `add-selection` | 140 (the odds toggles) | 140 (the odds toggles) |
+| Allowed for `remove-selection`, `switch-tab`, `enter-stake`, `dismiss-overlay` | 0 | 0 |
+| Allowed for `toggle-section` | 0 | 1 (the slip header) |
+
+Evidence: `var/policy/judge-chrome-04-sportsbook-home.json`,
+`var/policy/judge-safari-01-sportsbook-home.json`. The marketing home page,
+`https://www.draftkings.com`, has no policy file, so nothing is allowed there
+(`var/policy/judge-chrome-01-home.json`). No live action has been taken.
+
 ## Probe findings that changed the harness
 
 | Finding | Consequence |
@@ -82,7 +118,11 @@ identify.
 | Chrome rebuilds a reduced accessibility tree, with no press actions, each time the request for it is re-sent. | The probe asks once and waits for Chrome's complete mode. A reading taken before this fix was withdrawn. |
 | Chrome does not reliably attach a new tab's tree, or finish rendering some pages, in a window that is hidden or covered. | A run keeps the browser in front and returns focus when it ends. |
 | A site can keep a zero-size dialog in its tree permanently. | A dialog with no size on screen is neither an overlay nor a challenge, and an overlay blocks only what it covers. |
-| An icon-only close control has no text to verify. | It may be closed when a rule declares it; a control with text must read as a close control and never as an accept control. |
+| An icon-only close control has no text to verify, and a first rule that allowed any textless control was shown by review to allow a tick, an arrow, an unnamed link, and a consent checkbox. | A close control is named as one: a close glyph, or a close or decline phrase followed only by words such as "dialog" or "offer". One with no text qualifies only when it is a button or a pressable group or image, icon-sized, and the only textless control in a visible overlay. |
+| A deny list cannot be complete. Review found forty control names it missed. | Every action class is identified positively: the control's DOM class must be one the site's reviewed policy file declares for that class, and its state must fit (a price and an unpressed toggle to add, a pressed toggle to remove). The deny list stays as a second line. |
+| A dialog that asks for a log-in, an age, a location, or a payment was classed as an overlay with a close control. | Such a dialog is a gate. The run stops and the dialog is left for a person. A sales pop-up whose small print mentions a state or a deposit is still a sales pop-up. |
+| In Chrome the bet-slip header button's subtree contains the site's permanent, zero-height confirm dialog, so the button's text reads as a consequential control. Safari does not expose that dialog. | The policy refuses the slip header in Chrome and allows it in Safari. The slip is expanded when the page loads, so nothing planned depends on it. |
+| Both browsers list every cell of an HTML table two or three times in the accessibility tree: under its row, under its column, and under the header group. | A control inside a table matches twice, and the probe refuses to guess. The capture walk must not descend into columns or the header group. Not fixed yet. |
 
 ## Dependency pins
 

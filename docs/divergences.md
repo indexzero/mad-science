@@ -20,6 +20,12 @@ report under `var/`.
 | D6 | any page | when the tree exists | always | only after an assistive client asks, and reliably only while the window is visible and not covered | A capture or action taken too early, or in a hidden window, sees a reduced tree in Chrome. | The probe asks once, waits for Chrome's complete mode, and keeps the window in front for a run. |
 | D7 | inline emphasis inside a sentence (`strong` with an id) | node boundaries | one `AXStaticText` holding the whole sentence | three nodes: the text before, a node for the `strong`, the text inside it | None for reading: the words are the same. A client that looks an element up by its id finds the `strong` only in Chrome. | Recorded. The matrix falls back to the page's status region where an asserted element has no node of its own. |
 | D8 | `form` with no accessible name | landmark | exposed as a form landmark (`AXLandmarkForm`) | not a landmark | A Safari VoiceOver user meets an extra, unnamed form landmark. | Recorded. Naming the form, or not using one, removes it. |
+| D9 | live sportsbook, bet-slip header button | descendants | the button holds its own label only | the button's subtree also holds the site's permanent, zero-height confirm dialog and its two buttons | In Chrome an assistive client can reach a "confirm" dialog's controls inside a collapsed header, with nothing on screen. In Safari it cannot. | Recorded. The probe's policy reads a control's whole subtree, so it refuses the header in Chrome and allows it in Safari (`var/policy/judge-*.json`). Nothing planned needs the header. |
+
+One thing both engines do the same way, which the probe has to allow for: an
+HTML table's cells appear two or three times in the accessibility tree, under
+their row, under their column, and under the header group. It is the same
+element each time. This is how macOS exposes a table, not a divergence.
 
 ### How pages are compared
 
