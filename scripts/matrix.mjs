@@ -20,8 +20,11 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROBE = join(ROOT, 'var/DerivedData/Build/Products/Debug/A11yProbe');
-const PORT = 41731;
-const ORIGIN = `http://127.0.0.1:${PORT}`;
+// Rules pin port 41731, so a repaired run must use it. Native and barrier
+// runs need no rule to match, so they use a private port and their own
+// in-process server, and cannot collide with anything else on this machine.
+const RULE_PORT = 41731;
+const PRIVATE_PORT = 41741;
 const CHROME_APP = 'Google Chrome';
 const CHROME_PROFILE = join(ROOT, 'var/profiles/chrome-matrix');
 // Chrome's complete accessibility mode from the first frame, so every
@@ -48,6 +51,8 @@ if (!['native', 'barrier', 'repaired'].includes(variant)) throw new Error(`unkno
 const channels = (args.channels ?? 'ax-press,pointer,keyboard').split(',');
 const onlyFixtures = args.fixtures ? new Set(args.fixtures.split(',')) : null;
 const bundleID = browser === 'chrome' ? 'com.google.Chrome' : 'com.apple.Safari';
+const PORT = args.port ? Number(args.port) : variant === 'repaired' ? RULE_PORT : PRIVATE_PORT;
+const ORIGIN = `http://127.0.0.1:${PORT}`;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -67,9 +72,21 @@ function probe(command, argv) {
 
 // MARK: fixture server
 
+// One request per connection, and one retry. A pooled keep-alive socket can
+// be closed by the server in the seconds between two probe calls.
+async function request(path, init = {}) {
+  const options = { ...init, headers: { connection: 'close', ...(init.headers ?? {}) } };
+  try {
+    return await fetch(`${ORIGIN}${path}`, options);
+  } catch {
+    await sleep(200);
+    return await fetch(`${ORIGIN}${path}`, options);
+  }
+}
+
 async function health() {
   try {
-    const response = await fetch(`${ORIGIN}/__health`);
+    const response = await request('/__health');
     return response.ok ? await response.json() : null;
   } catch {
     return null;
@@ -78,7 +95,10 @@ async function health() {
 
 let ownServer = null;
 async function ensureServer() {
-  if (await health()) return 'reused a running fixture server';
+  if (await health()) {
+    if (PORT !== RULE_PORT) throw new Error(`port ${PORT} is already in use; pass --port`);
+    return 'reused the fixture server already running on the rule port';
+  }
   const { createFixtureServer } = await import(join(ROOT, 'fixtures/server/server.mjs'));
   ownServer = await createFixtureServer({ port: PORT });
   if (!(await health())) throw new Error('the fixture server did not start');
@@ -86,18 +106,23 @@ async function ensureServer() {
 }
 
 async function journal() {
-  const response = await fetch(`${ORIGIN}/__journal`);
+  const response = await request('/__journal');
   return (await response.json()).entries ?? [];
 }
 
 async function resetJournal() {
-  await fetch(`${ORIGIN}/__journal/reset`, { method: 'POST' });
+  await request('/__journal/reset', { method: 'POST' });
 }
 
 // MARK: browser control (navigation only; never a page action)
 
 let chromePID = null;
 let trialCounter = 0;
+
+function chromeMainPIDs() {
+  return run('pgrep', ['-f', '--', `--user-data-dir=${CHROME_PROFILE}`]).stdout.trim().split('\n').filter(Boolean)
+    .filter((pid) => !run('ps', ['-o', 'command=', '-p', pid]).stdout.includes('--type='));
+}
 
 function chromeBrowserPID() {
   const listing = run('pgrep', ['-f', '--', `--user-data-dir=${CHROME_PROFILE}`]).stdout.trim().split('\n').filter(Boolean);
@@ -159,11 +184,13 @@ async function waitForElement(domID, timeoutMs = 12_000) {
   return last ?? { ok: false, error: 'timed out' };
 }
 
-async function waitForPath(path, timeoutMs = 12_000) {
+// Waits for this trial's own load, identified by its trial marker, so a
+// page left over from the previous trial is never mistaken for a fresh one.
+async function waitForPath(path, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const seen = probe('observe', target());
-    if (seen.ok && seen.path === path) return seen;
+    if (seen.ok && seen.path === path && seen.query === `trial=${trialCounter}`) return seen;
     await sleep(350);
   }
   return null;
@@ -239,7 +266,13 @@ function domIDFor(rule) {
 let armed = false;
 function ensureArmed() {
   if (armed) return { ok: true };
-  const result = probe('arm', [...target(), '--no-wait']);
+  let result = probe('arm', [...target(), '--no-wait']);
+  if (!result.ok) {
+    // Say what the browser looked like, by structure only, then try once more.
+    const seen = probe('targets', browser === 'chrome' ? ['--bundle', bundleID, '--pid', String(chromePID)] : ['--bundle', bundleID, '--pid', '0']);
+    console.log(`     arm failed: ${result.error}; instance: ${JSON.stringify(seen.instances ?? seen.error)}`);
+    result = probe('arm', [...target(), '--no-wait']);
+  }
   armed = result.ok === true;
   return result;
 }
@@ -254,7 +287,11 @@ async function trial(rule, channel) {
   await openFresh(pagePath(rule));
   if (!(await waitForPath(pagePath(rule)))) return { ...row, pass: false, outcome: 'page-did-not-load' };
   const ready = await waitForElement(domID);
-  if (!ready.ok) return { ...row, pass: false, outcome: 'element-not-exposed', detail: ready.error };
+  if (!ready.ok) {
+    const seen = probe('targets', ['--bundle', bundleID, '--pid', String(browser === 'chrome' ? chromePID : 0)]);
+    console.log(`     not exposed: pid ${chromePID}; main pids now: ${chromeMainPIDs().join(',')}; instance: ${JSON.stringify(seen.instances ?? seen.error)}`);
+    return { ...row, pass: false, outcome: 'element-not-exposed', detail: ready.error };
+  }
   row.exposed = { role: ready.element.role, subrole: ready.element.subrole ?? null, named: ready.element.name !== '', actions: ready.element.actions };
   const before = statusText();
 
@@ -317,13 +354,19 @@ try {
   // Warm up: a fresh profile takes a while to show its first page.
   await openFresh('/');
   if (!(await waitForPath('/', 45_000))) throw new Error(`${browser} did not show the fixture index`);
+  // Keep the window in front for the whole run. Measured: Chrome does not
+  // reliably attach a new tab's tree, or finish rendering, in a window that
+  // is hidden or covered. disarm gives focus back at the end.
+  const arming = ensureArmed();
+  if (!arming.ok) throw new Error(`could not bring ${browser} forward: ${arming.error}`);
 
   for (const rule of rules) {
     for (const channel of expanded) {
       const row = await trial(rule, channel);
       rows.push(row);
       const mark = row.pass ? 'PASS' : 'FAIL';
-      console.log(`${mark}  ${browser.padEnd(6)} ${variant.padEnd(8)} ${rule.id.padEnd(30)} ${channel.padEnd(15)} ${row.outcome}`);
+      const why = row.pass || !row.detail ? '' : `  (${row.detail})`;
+      console.log(`${mark}  ${browser.padEnd(6)} ${variant.padEnd(8)} ${rule.id.padEnd(30)} ${channel.padEnd(15)} ${row.outcome}${why}`);
     }
   }
   const capture = join(ROOT, `var/matrix/${browser}/last-capture.json`);

@@ -381,6 +381,12 @@ enum ProbeCLI {
             "interactiveUnnamed": unnamed,
         ]
         if let request = session.accessibilityRequest { result["accessibilityRequest"] = request }
+        // A local fixture's query string is the runner's own trial marker, so
+        // a runner can tell a fresh load from the page it replaced. A live
+        // subject's query string is page data and is never reported.
+        if !session.isLive {
+            result["query"] = URLComponents(string: session.webAreaURL)?.query ?? ""
+        }
 
         if let out = arguments.string("--out") {
             let url = URL(fileURLWithPath: out)
@@ -544,7 +550,19 @@ enum ProbeCLI {
         let modifiers: CGEventFlags = arguments.has("--option-tab") ? [.maskAlternate] : []
 
         try lastMomentGuard(session, arguments)
-        // Start from the document, not from browser chrome.
+        // A control that already holds focus needs no Tab at all. A modal
+        // dialog that moves focus to its close button is the usual case.
+        if let element = AXBridge.focusedElement(app: session.app),
+           AXBridge.isInside(element, webArea: session.webArea),
+           selector.matches(AXBridge.snapshot(element))
+        {
+            return [
+                "pin": session.pinJSON, "reached": true, "tabs": 0, "stops": [],
+                "alreadyFocused": true, "leftDocument": false,
+                "optionTab": arguments.has("--option-tab"),
+            ]
+        }
+        // Otherwise start from the document, not from browser chrome.
         AXUIElementSetAttributeValue(session.webArea, "AXFocused" as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.15)
 
