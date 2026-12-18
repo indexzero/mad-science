@@ -1,0 +1,7 @@
+{
+  "name": "planted",
+  "private": true,
+  "devDependencies": {
+    "selenium-webdriver": "4.0.0"
+  }
+}

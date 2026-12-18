@@ -1,0 +1,12 @@
+{
+  "rules": [
+    {
+      "selector": "[data-slip-tab='singles']",
+      "patch": { "tabindex": "0", "role": "button", "aria-label": "Singles – einzeln", "keyboardActivation": true },
+      "scope": { "frame": "top", "pathname": "/event/*", "host": "sportsbook.example", "scheme": "https" },
+      "id": "demo-live-slip-tab",
+      "expectedMatches": 1
+    }
+  ],
+  "version": 1
+}

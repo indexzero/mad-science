@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "scripts": [
+    {
+      "id": "clean-script",
+      "enabled": true,
+      "scope": { "origin": "https://sportsbook.example", "pathname": "/event/*", "frame": "top" },
+      "file": "clean-script.js",
+      "runAt": "document_idle"
+    }
+  ]
+}

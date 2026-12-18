@@ -1,0 +1,7 @@
+{
+  "name": "planted",
+  "private": true,
+  "dependencies": {
+    "got-scraping": "4.0.0"
+  }
+}

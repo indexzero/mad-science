@@ -1,0 +1,13 @@
+{
+  "coreHash": "1d065e04233c8bf5c0943c735a66efaae76f6ebd146fa3f619cadb9f21a39d0b",
+  "rulesHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "userscripts": [
+    {
+      "id": "demo-focus",
+      "hash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
+      "scope": { "origin": "http://127.0.0.1:41731", "pathname": "/promo-overlay.html", "frame": "top" },
+      "runAt": "document_idle"
+    }
+  ],
+  "esbuild": "0.28.2"
+}

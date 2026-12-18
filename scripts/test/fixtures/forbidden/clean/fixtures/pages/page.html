@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Clean page</title>
+<!-- No eval( and no remote <script src="https://cdn.example/x.js"> here. -->
+<script src="sportsbook.js"></script>
+</head>
+<body>
+<main>
+<h1>Clean page</h1>
+<button type="button" data-fetch="slip" id="add">Add</button>
+<script>
+document.getElementById('add').addEventListener('click', () => {
+  fetch('/api/slip/add', { method: 'POST' }).then(() => {
+    document.title = 'added';
+  });
+});
+</script>
+</main>
+</body>
+</html>

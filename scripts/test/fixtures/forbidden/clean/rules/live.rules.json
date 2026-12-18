@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "clean-live-rule",
+      "scope": { "scheme": "https", "host": "sportsbook.example", "pathname": "/event/*", "frame": "top" },
+      "selector": "#slip > * [data-tab='singles']",
+      "expectedMatches": 1,
+      "patch": { "role": "button", "aria-label": "Singles" }
+    }
+  ]
+}

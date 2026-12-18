@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "bundle": {
+    "version": 1,
+    "rules": [
+      {
+        "id": "demo-odds-cell",
+        "scope": {
+          "scheme": "http",
+          "host": "127.0.0.1",
+          "port": 41731,
+          "path": "/odds-cell.html",
+          "frame": "top"
+        },
+        "selector": "[data-testid='odds-home']",
+        "expectedMatches": 1,
+        "patch": {
+          "role": "button",
+          "aria-label": "Home win, 2.10",
+          "tabindex": "0",
+          "keyboardActivation": true
+        }
+      },
+      {
+        "id": "demo-stake-field",
+        "scope": {
+          "scheme": "http",
+          "host": "127.0.0.1",
+          "port": 41731,
+          "path": "/stake-field.html",
+          "frame": "top"
+        },
+        "selector": "[data-testid='stake']",
+        "expectedMatches": 1,
+        "targetHasNativeRole": true,
+        "patch": {
+          "aria-label": "Stake, in play dollars"
+        }
+      },
+      {
+        "selector": "[data-slip-tab='singles']",
+        "patch": {
+          "tabindex": "0",
+          "role": "button",
+          "aria-label": "Singles – einzeln",
+          "keyboardActivation": true
+        },
+        "scope": {
+          "frame": "top",
+          "pathname": "/event/*",
+          "host": "sportsbook.example",
+          "scheme": "https"
+        },
+        "id": "demo-live-slip-tab",
+        "expectedMatches": 1
+      }
+    ]
+  },
+  "allowlist": {
+    "version": 1,
+    "origins": [
+      "http://127.0.0.1:41731",
+      "https://sportsbook.example"
+    ]
+  },
+  "build": {
+    "coreHash": "1d065e04233c8bf5c0943c735a66efaae76f6ebd146fa3f619cadb9f21a39d0b",
+    "rulesHash": "a782fce8aed6e1cab7e55001d32c274e8f8267886a2ed48b6ee6259fd7d632ba"
+  },
+  "userscripts": [
+    {
+      "id": "demo-focus",
+      "hash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
+      "runAt": "document_idle",
+      "scope": {
+        "origin": "http://127.0.0.1:41731",
+        "pathname": "/promo-overlay.html",
+        "frame": "top"
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "demo-odds-cell",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/odds-cell.html", "frame": "top" },
+      "selector": "[data-testid='odds-home']",
+      "expectedMatches": 1,
+      "patch": { "role": "button", "aria-label": "Home win, 2.10", "tabindex": "0", "keyboardActivation": true }
+    },
+    {
+      "id": "demo-stake-field",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/stake-field.html", "frame": "top" },
+      "selector": "[data-testid='stake']",
+      "expectedMatches": 1,
+      "targetHasNativeRole": true,
+      "patch": { "aria-label": "Stake, in play dollars" }
+    }
+  ]
+}

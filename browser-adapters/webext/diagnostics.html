@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Diagnostics | A11y Harness Fixer</title>
+  <link rel="stylesheet" href="diagnostics.css">
+</head>
+<body>
+  <main>
+    <h1>A11y Harness Fixer diagnostics</h1>
+    <p>Development build. This view is read-only: nothing here acts on a page.</p>
+
+    <p id="status" class="status" role="status"></p>
+
+    <div class="actions">
+      <button type="button" id="refresh">Refresh</button>
+      <button type="button" id="clear">Clear recorded events</button>
+    </div>
+
+    <h2>Build</h2>
+    <table>
+      <caption>What this extension was built from</caption>
+      <tbody>
+        <tr><th scope="row">Target</th><td id="build-target"></td></tr>
+        <tr><th scope="row">Extension version</th><td id="build-version"></td></tr>
+        <tr><th scope="row">Rules</th><td id="build-rule-count"></td></tr>
+        <tr><th scope="row">Core SHA-256</th><td><code id="build-core-hash"></code></td></tr>
+        <tr><th scope="row">Rules SHA-256</th><td><code id="build-rules-hash"></code></td></tr>
+        <tr><th scope="row">Last page handshake</th><td id="build-handshake"></td></tr>
+      </tbody>
+    </table>
+
+    <h2>Hosts</h2>
+    <table>
+      <caption>Origins the fixer may run on. The core enforces the exact origin, port, path, and frame.</caption>
+      <thead>
+        <tr>
+          <th scope="col">Exact origin</th>
+          <th scope="col">Match pattern</th>
+          <th scope="col">Site access</th>
+        </tr>
+      </thead>
+      <tbody id="hosts"></tbody>
+    </table>
+    <p id="hosts-warning" hidden></p>
+
+    <h2>User scripts</h2>
+    <p id="userscripts-empty" hidden>No user script is packaged in this build.</p>
+    <table id="userscripts-table" hidden>
+      <caption>Active user scripts. An event names its script by the hash in the last column.</caption>
+      <thead>
+        <tr>
+          <th scope="col">ID</th>
+          <th scope="col">Runs at</th>
+          <th scope="col">Origin</th>
+          <th scope="col">Pathname</th>
+          <th scope="col">File SHA-256</th>
+          <th scope="col">Hash in events</th>
+        </tr>
+      </thead>
+      <tbody id="userscripts"></tbody>
+    </table>
+
+    <h2>Events</h2>
+    <p id="events-empty" hidden>No event has been recorded in this browser session.</p>
+    <table id="counts-table" hidden>
+      <caption id="counts-caption">Events by kind in this browser session</caption>
+      <thead>
+        <tr>
+          <th scope="col">Kind</th>
+          <th scope="col">Count</th>
+        </tr>
+      </thead>
+      <tbody id="counts"></tbody>
+    </table>
+    <table id="events-table" hidden>
+      <caption id="events-caption">Recent events, newest first</caption>
+      <thead>
+        <tr>
+          <th scope="col">Number</th>
+          <th scope="col">Kind</th>
+          <th scope="col">Rule or script</th>
+          <th scope="col">Origin</th>
+          <th scope="col">Path</th>
+          <th scope="col">Detail</th>
+        </tr>
+      </thead>
+      <tbody id="events"></tbody>
+    </table>
+  </main>
+  <script src="diagnostics-data.generated.js"></script>
+  <script src="diagnostics.js"></script>
+</body>
+</html>

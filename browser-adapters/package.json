@@ -1,0 +1,24 @@
+{
+  "name": "a11y-harness-browser-adapters",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Development Web Extension packaging of the a11y-harness remediation core for Chrome and Safari.",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build:chrome": "node build.mjs --target chrome",
+    "build:safari": "node build.mjs --target safari",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1"
+  },
+  "pnpm": {
+    "ignoredBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

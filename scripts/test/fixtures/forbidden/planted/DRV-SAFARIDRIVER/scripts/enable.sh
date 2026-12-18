@@ -1,0 +1,2 @@
+#!/bin/bash
+safaridriver --enable

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "scripts": [
+    {
+      "id": "demo-focus",
+      "enabled": true,
+      "scope": { "origin": "http://127.0.0.1:41731", "pathname": "/promo-overlay.html", "frame": "top" },
+      "file": "demo-focus.js",
+      "runAt": "document_idle"
+    },
+    {
+      "id": "demo-off",
+      "enabled": false,
+      "scope": { "origin": "https://sportsbook.example", "pathname": "/event/*", "frame": "top" },
+      "file": "demo-off.js",
+      "runAt": "document_start"
+    }
+  ]
+}

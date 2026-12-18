@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "planted",
+  "version": "0.0.0",
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["fixer.iife.js"],
+      "world": "MAIN"
+    }
+  ]
+}

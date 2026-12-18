@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "planted-wildcard-host",
+      "scope": { "scheme": "https", "host": "*.sportsbook.example", "pathname": "/event/*", "frame": "top" },
+      "selector": "#x",
+      "expectedMatches": 1,
+      "patch": { "role": "button" }
+    }
+  ]
+}
