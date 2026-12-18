@@ -1,257 +1,352 @@
-# a11y-harness: a Safari-faithful dev browser for VoiceOver accessibility fixes
-
-Save this entire document verbatim to `docs/PLAN.md` before doing anything else. It is the source of truth for this goal. Re-read the "Top-level goals" and "Decision rules" sections whenever you hit something this plan does not cover.
-
+---
+status: "active"
+updated: "2026-12-18"
+supersedes: "the Safari-only WKWebView plan committed in 492103d"
+first_subject: "the signed-out bet slip of draftkings.com"
+evidence_table: "docs/RESULTS.md"
 ---
 
-## 1. Motivation
+# a11y-harness: accessibility repair and proof for Safari and Chrome
 
-The web is full of controls that work for sighted mouse users and fail for VoiceOver users: `div`s with click handlers and no role, icon buttons with no accessible name, inputs with no label, modals that do not manage focus, and dynamic updates that are never announced. Site owners fix these slowly or never.
+## 1. Purpose
 
-The long-term system is an accessibility "software factory":
+ADA and WCAG 2.0 AA conformance is where accessibility starts, not where it
+ends. A page can pass a mechanical audit and still be unusable with a keyboard
+or with VoiceOver. This harness exists to expose that gap and to close it:
 
-1. A capture phase identifies broken controls and records what each one does when clicked (network requests, DOM changes).
-2. A rule engine applies declarative fixes (role, accessible name, keyboard operability) client-side, kept alive by a MutationObserver.
-3. A validation phase proves, through the macOS accessibility API, that the VoiceOver path (AXPress) produces the same effect as the mouse path.
+1. find web controls that work for a pointer and fail for assistive
+   technology;
+2. apply narrow, declarative, truthful repairs through thin browser adapters;
+3. prove, from outside the browser, that the keyboard path and the macOS
+   accessibility path produce the same effect as the pointer path.
 
-The shipped product will be a Safari Web Extension for macOS and iOS. **This repo is the dev harness**: a minimal macOS browser built on `WKWebView` that runs the same JavaScript fixer core the extension will run. It exists so the fixer and its evals can be iterated on in seconds, without extension signing, App Review, or Safari's per-launch "Allow Unsigned Extensions" toggle.
+The first real subject is the signed-out bet slip of draftkings.com, because
+disabled people should be able to bet on sports like anyone else. The
+machinery is proven on local fixtures first and on the live pages second.
 
-The target is Darwin only: VoiceOver with WebKit. Windows, NVDA, JAWS, and Chrome are out of scope on purpose.
+Accessibility semantics are a user-interface contract. They are never an
+authentication or authorization boundary, and this project never weakens
+them to make an interface harder to inspect or operate.
 
-## 2. Background research (verified facts to build on)
+## 2. What changed from the previous plan
 
-- **Same engine as Safari.** `WKWebView` uses system WebKit, with the same DOM-to-`NSAccessibility` mapping Safari uses. Page content is exposed to the OS as an `AXWebArea` subtree inside the host app's window, and VoiceOver (rotor included) navigates it the same way it does in Safari.
-- **Same network stack.** `WKWebView` requests go through WebKit's network process and Apple's system networking, the same path as Safari. TLS ClientHello (JA3/JA4), HTTP/2 settings, and HTTP/3 behavior should match Safari on the same OS build. There is no `navigator.webdriver` flag because nothing automates the view.
-- **WebKit version caveat.** On some macOS versions, Safari ships a newer WebKit than the system framework (staged frameworks under `/System/Library/StagedFrameworks/Safari/`). Detect this and record it as a divergence if present.
-- **User agent.** By default, `WKWebView` on macOS omits the `Version/x Safari/605.1.15` suffix. Setting `WKWebViewConfiguration.applicationNameForUserAgent` to `"Version/<installed Safari version> Safari/605.1.15"` makes the UA match while WebKit builds the platform portion. Read the version from `/Applications/Safari.app`'s `CFBundleShortVersionString` at launch. Never hardcode it.
-- **Isolated worlds.** `WKContentWorld.world(name:)` gives scripts their own JS globals while sharing the DOM, exactly like Safari Web Extension content scripts. A `WKScriptMessageHandler` registered with `add(_:contentWorld:name:)` is reachable only from that world, so page scripts cannot call it.
-- **Known Safari-only behaviors that a web view lacks.** These change what sites render, so they are recorded as divergences, never "fixed":
-  - Apple Pay is disabled in any web view that injects scripts.
-  - Passkeys/WebAuthn need associated domains or Apple's browser entitlement, which the harness does not have.
-  - Web push notifications and Keychain password autofill are absent.
-  - Some Safari-only globals (for example `window.safari`) are missing.
-- **Request observation without page-visible patching.** A `PerformanceObserver` for `resource` entries in the isolated world sees every subresource request's URL, `initiatorType`, and timing. It does not see methods or bodies. Wrapping `fetch`/`XMLHttpRequest` in the page world is detectable (`fetch.toString()` stops returning native code) and is forbidden here.
-- **Validation tooling.** Two Swift packages:
-  - **AXorcist** (github.com/steipete/AXorcist) reads and acts on the macOS accessibility tree: queries roles and names, and performs `AXPress`.
-  - **Peekaboo** (github.com/steipete/Peekaboo) captures screens and drives real (trusted) mouse and keyboard input.
+| Previous plan | This plan |
+|---|---|
+| Safari/WebKit only; Chrome out of scope | Installed Safari and installed Chrome are separate first-class targets |
+| Goal 1 was "sites must treat the harness as Safari" | Dropped. Parity targets are AX mapping and fixture behaviour. Nothing here tries to pass as a person or as another browser |
+| Checks B1–B3 and E7 (user agent, TLS, JS surface) | Removed. The development shell sends WebKit's default user agent |
+| `urlPattern` string on a rule | Structured scope: scheme, host, port, path, frame |
+| One `WKWebView` adapter | One shared core through three adapters: `WKContentWorld`, Safari Web Extension, Chrome extension |
+| Local fixtures only | Local fixtures, then the live signed-out bet slip |
+| Declarative rules only | Declarative rules, plus owner-authored user scripts as a separate capability |
+| Vanilla Swift template to be attached | Resolved: `project.yml` (XcodeGen) is the structure; the template pin is in `docs/RESULTS.md` |
 
-  Read both READMEs and use their documented APIs/CLIs. Do not assume command names or flags.
-- **Safari baseline automation.** Do not use `safaridriver` for baselines: WebDriver sessions set `navigator.webdriver` and alter behavior. Use AppleScript `do JavaScript` against Safari (requires Develop > "Allow JavaScript from Apple Events") to read values from real Safari.
+## 3. System
 
-## 3. Top-level goals (ranked; higher wins in any conflict)
-
-1. **Safari parity.** Sites must treat the harness as Safari. Anything that makes the harness distinguishable from Safari, beyond the known divergences in section 2, is a bug.
-2. **Do no harm (fail closed).** A wrong fix is worse than no fix. A rule that cannot confirm its target (wrong match count, author already supplied a name) does nothing and reports why.
-3. **Portability.** The fixer core must run unchanged as a Safari Web Extension content script later. All WebKit-host specifics live in a thin adapter.
-4. **Measured, not asserted.** Every claim (parity, fix works, no regression) is backed by an automated check in `scripts/verify.sh` or a recorded artifact in `docs/`.
-5. **Gall's Law.** Build the smallest working system first and grow it. One window, one tab, local JSON rules, local fixtures. No capture plugin, cron, LLM labeling, iOS, or extension packaging in this goal.
-6. **Humane interface.** The harness itself must be fully VoiceOver-navigable. It also must not steal the user's locus of attention: no modal dialogs, no popups, and diagnostics go in a quiet, toggleable panel.
-
-### Decision rules for the unexpected
-
-- If a choice trades parity for convenience, choose parity and document the cost.
-- If a fix's correctness is uncertain, do not apply it. Emit a `skipped` event with a reason.
-- If something needs page-world injection, a proxy, a custom `URLProtocol`, or anything that touches TLS, stop. Write the problem to `docs/HUMAN_TODO.md` and route around it.
-- If a step needs a human (a permission grant, a login, a manual toggle), check whether it is already satisfied. If not, write exact instructions to `docs/HUMAN_TODO.md`, stop, and say so plainly. Never fake or skip the check.
-- If the Vanilla Swift template (section 11) conflicts with this plan on structure, tooling, or conventions, the template wins. If it conflicts on goals, this plan wins.
-
-## 4. Non-goals
-
-Windows, Chrome, Firefox, the Chrome capture plugin, App Store packaging, the Safari Web Extension itself, iOS, multiple tabs, LLM-generated labels, scheduled runs, and remote rule fetching are all out of scope for this goal.
-
-## 5. Preflight (milestone M0; check first, stop if unmet)
-
-Write `scripts/preflight.sh` to verify the following and print exact remediation for each failure:
-
-- macOS and Xcode versions, recorded to `docs/RESULTS.md`.
-- `/Applications/Safari.app` exists, and its version is readable.
-- The terminal running this session has Accessibility permission (probe with AXorcist).
-- Screen Recording permission is granted (probe with Peekaboo).
-- Safari "Allow JavaScript from Apple Events" is enabled (probe with a trivial `osascript` `do JavaScript`).
-- Node is available for the fixture server and JS unit tests.
-- Whether staged Safari WebKit frameworks exist. Record the result.
-
-## 6. Architecture
-
-```
-app/                     Swift app (structure per Vanilla Swift template)
-  BrowserShell           window, address bar, back/forward/reload, diagnostics panel
-  WebViewFactory         WKWebViewConfiguration: UA, data store, content world, scripts
-  FixerHost              loads rules, injects core + rules, receives events
-  TelemetrySink          JSONL event log (redacted)
-probe/                   separate Swift CLI target: AXorcist + Peekaboo eval runner
-core/                    fixer core (TypeScript or plain JS), bundled to one IIFE
-  src/core.*             rule engine, MutationObserver, keyboard activation
-  src/net.*              PerformanceObserver request signatures
-  src/adapters/webkit.*  Host impl for WKWebView
-  test/                  node + jsdom unit tests
-rules/                   *.json rules, hot-reloaded on page reload
-fixtures/                deliberately broken local pages + tiny mock API
-scripts/                 preflight.sh, verify.sh, baseline/parity scripts
-docs/                    PLAN.md, RESULTS.md, divergences.md, HUMAN_TODO.md
+```text
+                      validated local rule bundle
+                                  |
+                    +-------------+-------------+
+                    |                           |
+          named WKContentWorld        Web Extension content script
+                    |                    (isolated world)
+                    |                     /            \
+             WKWebView shell     Safari extension   Chrome extension
+                    |                    |                 |
+              WebKit AX tree       WebKit AX tree     Blink AX tree
+                    +--------------------+-----------------+
+                                         |
+                          exact app / PID / window / AXWebArea
+                                         |
+                              A11yProbe (AX + trusted input)
+                                         |
+                       pointer + keyboard + AXPress effect matrix
+                                         |
+                    fixture journal  or  live before/after AX evidence
 ```
 
-### WebViewFactory requirements
+The browsers render. The adapters install the same core. The probe observes
+and acts from outside. The fixture server owns ground truth for fixtures. No
+component grades its own behaviour, and no cross-browser step may erase a
+meaningful difference.
 
-```swift
-import WebKit
+## 4. Repository layout
 
-let world  = WKContentWorld.world(name: "a11y-fixer")
-let config = WKWebViewConfiguration()
-config.websiteDataStore = .default()   // persistent; separate from Safari's jar
-
-let safari  = Bundle(path: "/Applications/Safari.app")
-let version = safari?.infoDictionary?["CFBundleShortVersionString"] as? String
-config.applicationNameForUserAgent = "Version/\(version ?? "unknown") Safari/605.1.15"
-
-let ucc = config.userContentController
-ucc.addUserScript(WKUserScript(source: rulesBootstrapJS,   // sets rules in the isolated world
-                               injectionTime: .atDocumentStart,
-                               forMainFrameOnly: false, in: world))
-ucc.addUserScript(WKUserScript(source: fixerCoreIIFE,
-                               injectionTime: .atDocumentStart,
-                               forMainFrameOnly: false, in: world))
-ucc.add(fixerHost, contentWorld: world, name: "fixer")
-
-let webView = WKWebView(frame: .zero, configuration: config)
-#if DEBUG
-webView.isInspectable = true
-#endif
+```text
+app/                 one-window WKWebView development shell (unprivileged)
+probe/               A11yProbe: AX observation, AXPress, trusted input
+core/                portable remediation core (TypeScript), one IIFE bundle
+  src/core.ts  src/schema.ts  src/scope.ts  src/net.ts
+  src/adapters/wkwebview.ts  src/adapters/webextension.ts
+  test/
+rules/               declarative rule packs and the origin allowlist
+userscripts/         owner-authored scripts and their registry
+browser-adapters/
+  safari/            development Safari Web Extension wrapper
+  chrome/            unpacked development extension
+fixtures/
+  pages/             mock sportsbook: broken, repaired, native reference
+  server/            fixture server, mock API, ground-truth journal
+scripts/             permissions.sh, preflight.sh, verify.sh, runners
+docs/                PLAN.md, RESULTS.md, divergences.md, HUMAN_TODO.md
+stage/1/humanish/    earlier research code; preserved, outside these gates
+var/                 gitignored raw evidence
 ```
 
-- Fail loudly at launch if the Safari version cannot be read. Never fall back to a guessed UA silently.
-- Never call `customUserAgent`.
-- Never inject into `.page`.
+## 5. Hosts and adapters
 
-### Fixer core contract
+**Development shell.** One window, one tab, `WKWebView`. Address field, back,
+forward, reload, and a quiet diagnostics disclosure that shows rule state, the
+last remediation event, and active user scripts. Every control has a native
+role, name, enabled state, and keyboard path. Diagnostics never appear as a
+modal and never take focus. Configuration: `.default()` data store, one named
+content world `a11y-fixer`, bootstrap and core at document start in that
+world, message handler registered only there, inspectable in debug builds
+only, App Transport Security on, arbitrary `file://` navigation rejected.
+
+**Safari and Chrome.** The same generated core bundle and rule data, packaged
+as development Web Extensions whose content scripts run in the isolated
+world. Host permissions are the loopback fixture host and the exact origins
+on the origin allowlist, nothing else: no wildcard host, no remote code, no
+background action engine, no CDP, no WebDriver. Match patterns cannot pin a
+port, so the shared core enforces exact origin, port, path, and frame.
+Enabling an extension is a visible action by the person at the browser and is
+never automated.
+
+**Metadata.** Every artifact records browser product, exact version, engine,
+profile class, adapter hash, viewport, zoom, display scale, locale, and
+reduced-motion state. Tests run one browser at a time.
+
+## 6. Remediation core
 
 ```ts
 interface Host {
-  rules(): Rule[]                      // provided by adapter
-  report(event: FixerEvent): void      // webkit: webkit.messageHandlers.fixer.postMessage
+  rules(): Rule[];
+  report(event: FixerEvent): void;
+  browserMetadata(): BrowserMetadata;
 }
 ```
 
-- Plain DOM APIs only. No WebKit or `browser.*` references outside `src/adapters/`. `verify.sh` enforces this with a grep.
-- Bundle with esbuild to a single classic-script IIFE with no runtime dependencies.
-- Idempotent: track patched nodes in a `WeakSet`, never with marker attributes.
-- MutationObserver re-applies rules to new or replaced nodes. Debounce, and stay cheap on large DOMs.
-- Allowed writes: `role`, `aria-*`, `tabindex`, plus a `keydown` listener that maps Enter/Space to `click()` for elements given `role="button"`. Nothing else: no `innerHTML`, no `eval`, no `Function`, no style changes, no node creation or removal.
-- Fill, do not overwrite: if the element already has a non-empty computed accessible name or role, skip and report it, unless the rule sets `"override": true`.
-- Match-count gate: if `querySelectorAll(selector).length !== expectedMatches`, apply nothing for that rule and report `drift`.
-
-### Rule schema (start here; extend only when a fixture needs it)
+Core modules use plain DOM APIs and never mention `webkit`, `chrome`,
+`browser`, or Swift. Host APIs live under `src/adapters/`.
 
 ```json
 {
-  "id": "fixture-div-button-save",
-  "urlPattern": "http://localhost:8080/div-button.html",
-  "selector": "[data-testid='save']",
+  "id": "fixture-odds-cell",
+  "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731,
+             "path": "/odds-cell.html", "frame": "top" },
+  "selector": "[data-testid='odds-home']",
   "expectedMatches": 1,
-  "patch": { "role": "button", "aria-label": "Save draft", "tabindex": "0", "keyboardActivation": true },
-  "expect": {
-    "axRole": "AXButton",
-    "axName": "Save draft",
-    "requests": [{ "path": "/api/save", "initiatorType": "fetch" }],
-    "dom": { "selector": "#status", "textIncludes": "Saved" }
-  }
+  "patch": { "role": "button", "aria-label": "Home win, 2.10",
+             "tabindex": "0", "keyboardActivation": true },
+  "expect": { "axRole": "AXButton", "axName": "Home win, 2.10",
+              "dom": { "selector": "#slip-count", "textIncludes": "1" },
+              "resources": [{ "path": "/api/slip/add", "initiatorType": "fetch" }] }
 }
 ```
 
-### Network signatures
+**Loader.** Rejects unknown keys, invalid or ambiguous scopes, user-info,
+unexpected ports, wildcard hosts, an `https` origin that is not on the origin
+allowlist, unknown frame policy, unknown patch attributes, an accessible name
+on an element that would still have no role, contradictory expectations, and
+an empty ID. Scope matching parses URL components and never compares raw
+string prefixes.
 
-- Use `PerformanceObserver({ type: "resource", buffered: true })` in the isolated world.
-- A signature is `(origin, pathname, initiatorType)`. Strip query strings and fragments before anything leaves the page.
-- Action correlation: collect entries within a bounded window after an action, then match against the rule's `expect.requests` patterns (subset match, so analytics noise does not fail a rule).
+**Allowed mutations.** `role` where native semantics are absent and the role
+is truthful; `aria-label`, `aria-labelledby`, `aria-describedby`; `aria-live`,
+`aria-atomic`, and `aria-*` states backed by current application state;
+`tabindex` where a real action already exists; and keyboard activation for a
+control truthfully repaired as a button. Enter activates on `keydown`, Space
+on `keyup` with `preventDefault` on its `keydown`, as a native button does.
+Nothing else: no style, layout, content, network, prototype, or business
+logic changes, and no click action that does not already exist.
 
-## 7. Security requirements
+**Fail closed.** For each rule in scope: query; compare the exact count;
+compute existing native and ARIA semantics; if the count drifted or a
+non-empty semantic would be overwritten, emit `drift` or `skipped` and apply
+nothing; otherwise apply the whole patch atomically, remember the node in a
+`WeakSet`, and never write a page-visible marker. A debounced, bounded
+`MutationObserver` re-evaluates only affected scopes. An explicit `override`
+needs fixture evidence and its own review.
 
-- **Real sessions.** The harness may hold real logins. Telemetry must never contain cookies, headers, request or response bodies, form values, query strings, or page text beyond the rule's own assertion targets.
-- **Local logs only.** Logs go in a gitignored `var/` directory. Add `var/`, `*.jsonl`, and any captured screenshots to `.gitignore` before the first commit.
-- **Rules are data.** Validate rule JSON against the schema on load, and reject unknown keys and disallowed attributes. Treat a rule file as code-equivalent input when reviewing.
-- **Message handler.** Registered only in the isolated world. Still validate every message's shape and drop anything malformed.
-- **Least privilege.** The browser app does not need Accessibility or Screen Recording permission; only the `probe` CLI does. Keep them separate binaries.
-- **Hardened runtime.** Keep App Transport Security on. `isInspectable` stays in debug builds only. Do not load arbitrary `file://` URLs from the address bar.
-- **Third-party packages.** Pin exact versions of AXorcist, Peekaboo, esbuild, and any test dependencies, and use versions at least two weeks old. Record them in `docs/RESULTS.md`.
+**Review checks.** A repaired accessible name contains the control's visible
+text. Native HTML is the reference; ARIA is the constrained fallback.
 
-## 8. Fingerprinting watchlist
+## 7. Owner user scripts
 
-| Vector | Expected state | Check |
+The owner can run custom JavaScript per page or per URL pattern. It is a
+separate capability beside the declarative core, with extension-equivalent
+privilege on its scope.
+
+```text
+userscripts/userscripts.json     registry, one entry per script
+userscripts/<id>.js              ES module with a default export
+```
+
+```json
+{ "id": "close-promo", "enabled": true,
+  "scope": { "origin": "https://sportsbook.example",
+             "pathname": "/event/*", "frame": "top" },
+  "file": "close-promo.js", "runAt": "document_idle" }
+```
+
+```js
+export default function run({ document, report, signal }) {
+  // plain DOM APIs in the isolated world
+}
+```
+
+- `scope.origin` is one exact origin on the origin allowlist. `scope.pathname`
+  uses URL Pattern pathname syntax against the parsed URL. No wildcard host
+  and no raw string prefix.
+- The build bundles each enabled script into its own IIFE behind the shared
+  scope check, so one script runs unchanged through all three adapters.
+  Scripts are local files; there is no remote source and no runtime `eval`.
+- Scripts run in the isolated world only. The registry loader rejects unknown
+  keys, an off-allowlist origin, a wildcard host, and a missing file.
+- Each run emits `userscript-ran` with the script ID and bundle hash. Every
+  artifact lists active user scripts. The verifier collects declarative-rule
+  evidence with user scripts off.
+
+## 8. Telemetry
+
+The host accepts a closed event schema and rejects malformed types, extra
+keys, oversized strings, and unknown event names. Local JSONL may hold rule
+ID, event kind, normalized origin and path, match count, allowed attribute
+names, monotonic timestamps, and stripped resource signatures
+`(origin, pathname, initiatorType)`. It never holds cookies, headers, bodies,
+query strings, fragments, form values, credentials, or arbitrary page text. A
+`PerformanceObserver` in the isolated world observes resource entries;
+nothing wraps `fetch` or `XMLHttpRequest`.
+
+## 9. Probe
+
+`A11yProbe` is a separate command-line target on pinned AXorcist and Peekaboo
+AutomationKit revisions. It alone holds Accessibility and Screen Recording
+permission. It pins one exact bundle ID, PID, window, and `AXWebArea`, never
+searches the desktop by name, and revalidates the target before every action.
+A browser switch, focus loss, navigation, redirect, or document replacement
+invalidates the target.
+
+| Mode | What it does | Where |
 |---|---|---|
-| User agent | Identical to installed Safari | B1 |
-| TLS JA3/JA4, HTTP/2 fingerprint | Identical to Safari | B2 |
-| JS surface (CreepJS, BrowserLeaks) | Identical except known divergences | B3 |
-| Patched natives (`fetch`, `XMLHttpRequest`, prototypes) | None, ever | E7 + grep in verify.sh |
-| Marker attributes or globals visible to the page | None (only the ARIA/tabindex writes rules declare) | E7 |
-| Proxy or custom networking | None | grep in verify.sh |
-| Apple Pay, passkeys, push, autofill, `window.safari` | Known divergence; document, do not shim | `docs/divergences.md` |
-| Staged Safari WebKit vs system WebKit | Record if versions differ | preflight |
+| observe | bounded read of the pinned web area; no mutation, no input | fixtures, live subject |
+| repair | the extension applies reviewed rules; no input | fixtures, live subject |
+| validate | pointer, keyboard, and `AXPress` trials with a declared effect | fixtures |
+| live-validate | the allowed live actions only, each gated | live subject |
 
-## 9. Baseline testing (milestone M2, before any fixes exist)
+For each actionable fixture in Safari and in Chrome the evaluator runs three
+fresh-load trials: trusted pointer click, keyboard navigation plus Enter or
+Space, and AX query plus `AXPress`. Each must produce the same declared DOM
+assertion and resource-signature subset within that browser. Role and name
+parity alone does not pass. Pointer movement is direct and unhumanized.
 
-Run each against both real Safari (via AppleScript `do JavaScript`) and the harness, saving raw outputs under `var/baseline/` and summaries in `docs/RESULTS.md`:
+## 10. Fixtures: a mock sportsbook
 
-- **B0:** The app builds, launches, loads `https://example.com`, and the reload/back/forward controls work.
-- **B1:** `navigator.userAgent` is byte-identical in Safari and the harness.
-- **B2:** The TLS/HTTP fingerprint from a JSON echo service (for example `https://tls.peet.ws/api/all`) has identical JA4 and HTTP/2 fingerprint fields. If the service is unreachable, record that and continue; do not swap in a proxy.
-- **B3:** Run a JS surface diff using a script of your own that reads a fixed list of `navigator`, `screen`, `window`, and feature-detection values in both browsers, and diff the results. Every difference goes in `docs/divergences.md` with its cause, or is fixed if it is not a known divergence.
-- **B4:** AX tree parity. For each fixture page, dump the `AXWebArea` subtree with AXorcist from Safari and from the harness. Normalize away frames, positions, and window chrome, then diff. The diff should be empty, or every line should be explained in `docs/divergences.md`.
-- **B5:** The harness's own chrome passes an AXorcist audit: the address bar, buttons, and diagnostics toggle all have roles and names, and are reachable by keyboard.
+Newly written pages with a fixture API and play data. Nothing is copied from
+any real sportsbook. Each fixture has a broken page, a rule that repairs it,
+and a native reference page. A fixture names the observed live barrier it
+reproduces once that observation exists; until then it names only its catalog
+item.
 
-## 10. Fixtures and evals
+| # | Fixture | Barrier | Effect when operated |
+|---|---|---|---|
+| 1 | odds cell | clickable `div`, no role, name, or focus | adds a selection |
+| 2 | remove icon | icon-only button with no accessible name | removes a selection |
+| 3 | stake field | placeholder text, no programmatic label | none; name and role only |
+| 4 | stake error | visible validation error, not associated or announced | error exposed and announced |
+| 5 | promo overlay | modal with broken initial focus, containment, and focus return | closes and returns focus |
+| 6 | live odds | list that updates with no live region | change announced |
+| 7 | market disclosure | state never reflected in `aria-expanded` | expands and collapses |
+| 8 | slip tabs | tab strip with no tab semantics | switches panel |
+| 9 | drift | selector whose match count changes after load | nothing applied; `drift` reported |
+| 10 | unmatched | page no rule matches | unchanged |
+| 11 | author-correct | author already supplied semantics | unchanged; `skipped` reported |
 
-### Fixtures (served locally, for example with `npx http-server fixtures -p 8080`, plus a tiny mock API)
+## 11. Live subject: the draftkings.com signed-out bet slip
 
-Each fixture is broken in one way, and has a known effect when operated correctly:
+**In scope.** Pages a visitor reaches without an account, and specifically the
+bet slip while signed out. Signed-in pages are out of scope.
 
-1. A `div` with `data-testid` and an `onclick` that POSTs to `/api/save`, with no role, name, or tabindex.
-2. An icon-only `<button>` containing only an SVG, which fetches `/api/like`.
-3. An `<input>` with only placeholder text and no label.
-4. A list that updates every few seconds with no live region.
-5. A selector whose match count changes after load, to exercise drift handling.
+**Hosts.** The exact origins that serve the signed-out slip are found by
+observation, recorded, and added to the origin allowlist. Both manifests are
+generated from that allowlist; a static check fails if they differ.
 
-Fixtures 3 and 4 only need role/name/live-region evals; they may have no network effect.
+**Allowed actions**, by pointer, keyboard, or `AXPress`: add a selection,
+remove a selection, expand or collapse a slip section, switch a slip tab,
+type a stake amount, and close an in-page overlay through its own close
+control.
 
-### Per-rule evals (implemented in `probe`, run by `verify.sh`)
+**Refused, by the probe itself:** the place-bet control, any log-in or sign-up
+control, anything about identity, age, location, deposit, or payment, and
+every secure text field. A rule may label such a control truthfully. Nothing
+presses it. Refusal is checked on the live AX node immediately before input.
 
-- **E1 Match:** The selector matches exactly `expectedMatches`, and the fixer reports `applied`.
-- **E2 Name and role:** AXorcist reads the element's AX role and name, and they equal `expect.axRole` and `expect.axName`.
-- **E3 Action parity:** A trusted mouse click (Peekaboo) on a fresh page load produces the expected request signatures and DOM assertion. On another fresh load, `AXPress` (AXorcist) on the same element produces the same signatures and assertion.
-- **E4 Keyboard:** Tab reaches the element (Peekaboo key input), and both Enter and Space produce the E3 effect.
-- **E5 Fail closed:** With the drift fixture, the fixer applies nothing to the drifted rule and emits a `drift` event, and the element's AX role and name are unchanged from baseline.
-- **E6 No collateral:** The fixer applies nothing on pages where no rule's `urlPattern` matches. The AX tree diff against B4 is empty.
-- **E7 Fingerprint non-regression:** Rerun B1 through B3 with the fixer active. No new differences from Safari.
+**Preconditions and gating.** The probe first confirms the declared signed-out
+markers; if they are absent or ambiguous that browser is skipped. Each action
+needs a y/n at the terminal, or runs unattended only in a window the operator
+has declared, after fixture parity has passed in that browser, within a small
+action budget at ordinary pace.
 
-## 11. Vanilla Swift template
+**Overlays and challenges.** A promotional, sales, or cookie overlay is page
+content: it is closed through its own close control, recorded, and audited as
+a barrier. The harness never accepts an offer or a consent. A bot, integrity,
+or geolocation control, an access-denied page, a system or browser permission
+dialog, navigation off the recorded origins, or a focus change ends the run
+in that browser. Nothing here works around one.
 
-<!-- VANILLA_SWIFT_TEMPLATE
-Charlie will attach his Vanilla Swift template alongside this prompt.
-Use it for project structure, build commands, Swift version, formatting, linting,
-test layout and conventions. Map the app/ and probe/ targets above onto it.
-If no template is attached, stop and ask for it before milestone M1.
--->
+**Evidence.** Raw captures are browser-labelled and stay under gitignored
+`var/live/draftkings/<browser>/`. AX dumps omit values, cap depth and size,
+and redact secure fields. Committed files carry the barrier class, AX role, a
+redacted locator, the rule ID and hash, and the outcome, and no page text
+beyond a rule's own declared accessible name.
 
-## 12. Milestones (each ends with `verify.sh` green for everything built so far, then a commit)
+## 12. Permissions and humane operation
 
-- **M0:** Preflight script, repo skeleton per the template, `.gitignore`, and this plan saved to `docs/PLAN.md`.
-- **M1:** Browser shell and `WebViewFactory` with UA handling; B0 and B5 pass.
-- **M2:** Baseline parity scripts; B1 through B4 recorded, and `docs/divergences.md` written.
-- **M3:** Fixer core, rule schema validation, jsdom unit tests, and esbuild IIFE bundle; the portability grep passes.
-- **M4:** WebKit adapter, `FixerHost`, `TelemetrySink` with redaction, and the network signature observer; rules hot-reload on page reload.
-- **M5:** Fixtures, the mock API, and the `probe` eval runner; E1 through E6 pass for every fixture rule.
-- **M6:** E7 passes; `docs/RESULTS.md` is complete.
+The development shell, Safari, Chrome, and adapter code hold no Accessibility
+or Screen Recording permission. `scripts/permissions.sh --verify` never
+prompts, announces whether it reuses or builds the probe, and bounds every
+step with a timeout. `--grant` needs an interactive terminal, requests only
+what is missing, and serializes consent UI. No script writes the TCC database
+or approves an extension. Ordinary verification does not steal focus, show a
+dialog, or move the pointer. Live input needs an explicit armed flag printed
+before focus can change, and has an emergency stop.
 
-## 13. Definition of Done
+## 13. Verification
 
-- [ ] `scripts/preflight.sh` passes, and its output is recorded in `docs/RESULTS.md`.
-- [ ] The app builds and launches from a single documented command, and B0 and B5 pass.
-- [ ] B1 and B2 show identical results to Safari, or B2 is recorded as unreachable with the reason.
-- [ ] B3 and B4 have every difference fixed or explained in `docs/divergences.md`.
-- [ ] Fixer core unit tests pass. The core contains no host-specific references outside `src/adapters/`, and no page-world injection, proxy, or patched natives exist anywhere in the repo (grep checks in `verify.sh`).
-- [ ] Every fixture rule passes E1 through E4. E5 and E6 pass.
-- [ ] E7 shows no new fingerprint differences with the fixer active.
-- [ ] Telemetry redaction is covered by a test that feeds in a URL with a token query string and a form value, and asserts that neither appears in the log.
-- [ ] `docs/RESULTS.md` has a table with one row per check, showing pass/fail and the evidence path.
-- [ ] `README.md` explains how to run the harness, add a rule, and run `verify.sh`.
-- [ ] `docs/HUMAN_TODO.md` is empty, or lists only items that do not block any check above.
-- [ ] `./scripts/verify.sh` exits 0.
+`./scripts/verify.sh --static` runs with no prompt and no foreground input:
+Swift build and unit tests; JavaScript unit tests and bundle; schema,
+redaction, portability, and forbidden-pattern checks; adapter conformance for
+all three hosts on the identical core and rules; manifest checks against the
+origin allowlist; user-script registry checks; live action policy tests;
+fixture server tests.
+
+`./scripts/verify.sh` adds: permission preflight; app launch and shell AX
+audit; raw AX capture in the shell, Safari, and Chrome with the narrow
+normalized comparison; pointer, keyboard, and `AXPress` parity in Safari and
+Chrome; the live-subject checks; screenshot and artifact checks.
+
+## 14. Gates
+
+| Gate | Passes on |
+|---|---|
+| G0 reconcile | baseline recorded, static suite green, this plan reviewed |
+| G1 foundations | app tests, launch smoke, shell AX audit, Safari and Chrome metadata, raw-tree contract, read-only capture of the live signed-out slip in both browsers, origins recorded, barrier inventory |
+| G2 core | unit, schema, portability, malformed-rule, drift, and redaction tests |
+| G3 adapters | the same core contract through all three hosts, deterministic fixtures, least-privilege manifests from the allowlist, live action policy tests, one user script through all three adapters, live rule pack validated |
+| G4 action parity | pointer, keyboard, and `AXPress` equivalent on every actionable fixture in each browser, then on the allowed live actions |
+| G5 conformance | separate raw trees, narrow projection, every divergence fixed or explained, before and after AX evidence for the repaired live slip per browser |
+| G6 handoff | full verifier green from the permitted Terminal context, evidence table complete, fresh review with no open blocker |
+
+`docs/RESULTS.md` has one row per gate with a command and an evidence path.
+No row passes on prose.
+
+## 15. Out of scope
+
+Windows, NVDA, JAWS, Firefox, and Chrome off macOS. Legal certification.
+Signing or store distribution of either extension. Remote rule distribution.
+Multiple tabs. Cloud telemetry. Signed-in pages. Placing or confirming any
+bet. Circumventing authentication, authorization, consent, or any bot,
+integrity, or geolocation control. Human-participant studies and the
+Fitts, KLM, GOMS, and Manhole research program in `stage/1/humanish/`, which
+is preserved and does not block these gates.
