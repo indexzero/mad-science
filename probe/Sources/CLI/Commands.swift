@@ -57,20 +57,46 @@ struct NodeSelector {
     var domID: String?
     var role: String?
     var name: String?
+    /// A DOM class the element carries. A live page's controls often have no
+    /// id and repeat their names, so a class plus a position picks one.
+    var domClass: String?
+    /// Zero-based position among the class matches, in document order.
+    var index: Int?
 
     init(_ arguments: Arguments) throws {
         domID = arguments.string("--dom-id")
         role = arguments.string("--role")
         name = arguments.string("--name")
-        guard domID != nil || (role != nil && name != nil) else {
-            throw ProbeError.usage("select an element with --dom-id, or with --role and --name")
+        domClass = arguments.string("--dom-class")
+        index = arguments.int("--index")
+        guard domID != nil || (role != nil && name != nil) || domClass != nil else {
+            throw ProbeError.usage(
+                "select an element with --dom-id, with --role and --name, or with --dom-class and --index")
+        }
+        if domClass != nil, index == nil, role == nil {
+            throw ProbeError.usage("--dom-class needs --index unless --role and --name narrow it to one")
         }
     }
 
     func matches(_ node: AXNode) -> Bool {
         if let domID { return node.domIdentifier == domID }
+        if let domClass {
+            guard node.domClasses?.contains(domClass) == true else { return false }
+            if let role, node.role != role { return false }
+            if let name, !(node.name == name || node.text == name) { return false }
+            return true
+        }
         guard let role, let name else { return false }
         return node.role == role && (node.name == name || node.text == name)
+    }
+
+    /// Narrows the matches to the one this selector means, or nil when it
+    /// does not mean exactly one.
+    func pick<T>(_ matches: [T]) -> T? {
+        if let index {
+            return matches.indices.contains(index) ? matches[index] : nil
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 }
 
@@ -596,7 +622,13 @@ enum ProbeCLI {
             var stop: [String: Any] = ["role": node.role]
             if let id = node.domIdentifier { stop["domID"] = id }
             stops.append(stop)
-            if selector.matches(node) {
+            // With a position, "reached" means focus is on that exact element.
+            if selector.index != nil {
+                if let wanted = try? find(session, selector), CFEqual(wanted.element, element) {
+                    reached = true
+                    break
+                }
+            } else if selector.matches(node) {
                 reached = true
                 break
             }
@@ -683,15 +715,21 @@ enum ProbeCLI {
     static func find(_ session: ProbeSession, _ selector: NodeSelector) throws -> Located {
         let (tree, _) = AXBridge.capture(session.webArea, options: CaptureOptions())
         let matches = tree.all { selector.matches($0) }
-        guard matches.count == 1, let match = matches.first else {
+        guard let match = selector.pick(matches) else {
             throw ProbeError.target(
-                matches.isEmpty ? "no element matches" : "\(matches.count) elements match; refusing to guess")
+                matches.isEmpty
+                    ? "no element matches"
+                    : selector.index != nil
+                        ? "only \(matches.count) elements match; there is no element at that index"
+                        : "\(matches.count) elements match; refusing to guess")
         }
         guard let element = AXBridge.resolve(root: session.webArea, path: match.path) else {
             throw ProbeError.target("the element moved during capture")
         }
         let fresh = AXBridge.snapshot(element)
-        guard fresh.role == match.node.role, fresh.domIdentifier == match.node.domIdentifier else {
+        guard fresh.role == match.node.role, fresh.domIdentifier == match.node.domIdentifier,
+              fresh.domClasses == match.node.domClasses
+        else {
             throw ProbeError.target("the element changed between capture and action")
         }
         var node = match.node

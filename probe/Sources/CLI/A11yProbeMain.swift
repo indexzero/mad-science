@@ -70,7 +70,8 @@ struct A11yProbeMain {
               observe  --bundle <id> --origin <origin>[,<origin>] [--pid N] [--window N]
                        [--out file] [--scope webarea|window] [--max-depth N] [--max-nodes N]
                        [--include-values] [--markers file]
-              locate   --bundle <id> --origin <origin> (--dom-id <id> | --role <r> --name <n>)
+              locate   --bundle <id> --origin <origin>
+                       (--dom-id <id> | --role <r> --name <n> | --dom-class <c> --index N)
               focused  --bundle <id> --origin <origin>
 
             Input (pinned target only; checked against the action policy first):
