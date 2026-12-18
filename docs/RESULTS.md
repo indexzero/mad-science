@@ -28,7 +28,7 @@ Its logs are kept in `var/archive/2026-11-04-m0/`.
 |---|---|---|---|---|
 | G0 | baseline understood | `./scripts/verify.sh --static`; `./scripts/permissions.sh --verify` | `var/g0/verify-static.log` (exit 0); `var/g0/permissions-verify.txt` (exit 0); `var/g0/git-status.txt` | Pass |
 | G1 | browser foundations accessible; live slip captured read-only | `xcodebuild test`; `node scripts/shell-audit.mjs`; `node scripts/matrix.mjs --browser shell --variant native --channels capture`; `A11yProbe browsers`; `A11yProbe observe` | `var/p1/swift-test-8.log` (27 shell tests, 77 probe tests, exit 0); `var/g1/shell-audit.json` (six controls and four menu key equivalents pass); `var/matrix/shell/native-captures-latest.json` (the shell launches and loads all five pages); `var/matrix/compare/native-shell-vs-safari/` (equivalent); `var/live/draftkings/chrome/`, `var/live/draftkings/safari/` | In progress: the slip holding a selection is not captured yet |
-| G2 | core safe and portable | `pnpm --dir core test`; `pnpm --dir core run check`; two builds | `var/g2/core-test.log` (263 pass; portability ok; identical bundle digest twice) | Tests pass. The independent review failed it: nine major findings in the core and four blockers in the probe's action policy. The policy is rebuilt (see below); the core fixes and a fresh re-review of both are in progress |
+| G2 | core safe and portable | `pnpm --dir core test`; `pnpm --dir core run check`; two builds | `var/g2/core-test.log` (263 pass; portability ok; identical bundle digest twice) | Tests pass. Not passed. The first independent review failed it: nine major findings in the core and four blockers in the probe's action policy. The policy was rebuilt and a second, fresh review failed it again (below). Fixes for both are in progress, and no live input is allowed until a review passes |
 | G3 | three adapters conform; manifests least-privileged | `./scripts/verify.sh --static` | `var/verify/summary.txt` (17 of 17 steps): core 263, fixtures 136, scripts 271, adapters 410, Safari packaging 449, Swift 104 | In progress: both extensions build and pass their static checks, and the conformance suite runs every fixture page through both builds and the shell's host form with the same events and DOM. Neither extension has been loaded in a browser yet |
 | G4 | pointer, keyboard, and `AXPress` equivalent | `node scripts/matrix.mjs --browser <b> --variant <v>` | `var/matrix/chrome/native-latest.json`; `var/matrix/safari/native-latest.json`; `var/matrix/chrome/barrier-latest.json` | In progress: native and broken pages done in both browsers; repaired pages and the live slip are not run yet |
 | G5 | browser differences accounted for | `A11yProbe diff --left <capture> --right <capture>` | `docs/divergences.md` (eight measured rows); `var/matrix/compare/native/` (Safari against Chrome, every difference explained) | In progress: repaired pages and the repaired live slip are not compared yet |
@@ -196,6 +196,31 @@ Evidence: `var/policy/judge-chrome-04-sportsbook-home.json`,
 `var/policy/judge-safari-01-sportsbook-home.json`. The marketing home page,
 `https://www.draftkings.com`, has no policy file, so nothing is allowed there
 (`var/policy/judge-chrome-01-home.json`). No live action has been taken.
+
+## The second review of the action policy
+
+A fresh reviewer reran every input of the first review against the rebuilt
+policy. All are closed. It then failed the policy on inputs of its own
+(4 blockers, 11 majors), which come down to two things:
+
+- **On a live site the probe treated what it did not recognise as harmless.**
+  A bot check, a rate limit, a geo block, or a log-in form was seen only when
+  it was a dialog, with a size, in one of the listed wordings. As a plain
+  group, an alert, a frame, a dialog in other words, or a dialog whose own
+  box has no height, it read as a clear page or as a pop-up the probe may
+  close. The same lists misread ordinary sales and cookie pop-ups as blocks
+  (a headline that says "deposit", a privacy notice that says
+  "geolocation").
+- **The pointer click never checked what was under the pointer.** A cookie
+  bar's accept button lying over an odds control would have taken the click.
+
+The remedy in progress reverses the default: on a live site anything the
+reviewed page did not have stops the action, a pop-up may be closed only when
+the site's reviewed policy file names it and its close control, and a click
+is preceded by a hit test at the point. What the review confirmed held: the
+place-bet and log-in controls are refused under every class and command, and
+the committed policy allows exactly the 140 odds toggles on the stored
+captures. No live input has occurred.
 
 ## Probe findings that changed the harness
 
