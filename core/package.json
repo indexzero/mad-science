@@ -1,0 +1,24 @@
+{
+  "name": "a11y-harness-core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Portable declarative accessibility remediation core for the a11y-harness.",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test \"test/*.test.ts\"",
+    "check": "node scripts/check-portability.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1"
+  },
+  "pnpm": {
+    "ignoredBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

@@ -127,6 +127,12 @@ final class LiveActionPolicyTests: XCTestCase {
             XCTAssertEqual(decide(.dismissOverlay, button(name)), .refuse(.acceptStyleControl), name)
         }
         XCTAssertEqual(decide(.dismissOverlay, button("Learn more")), .refuse(.notACloseControl))
+        // An icon-only close control: no name, no text. The declaring rule
+        // identifies it.
+        XCTAssertEqual(decide(.dismissOverlay, AXNode(role: "AXGroup", actions: ["AXPress"])), .allow)
+        XCTAssertEqual(decide(.dismissOverlay, button("")), .allow)
+        // No text does not excuse a text field or a secure field.
+        XCTAssertEqual(decide(.dismissOverlay, AXNode(role: "AXTextField")), .refuse(.wrongRoleForClass))
         XCTAssertEqual(decide(.dismissOverlay, button("Close and claim offer")), .refuse(.acceptStyleControl))
     }
 

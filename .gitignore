@@ -24,3 +24,6 @@ core/node_modules/
 # Ruby / Bundler.
 vendor/bundle/
 .bundle/
+
+# Coverage output from xcodebuild.
+*.profraw

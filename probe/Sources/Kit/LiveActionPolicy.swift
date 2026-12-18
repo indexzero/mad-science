@@ -202,7 +202,13 @@ public struct LiveActionPolicy: Equatable, Sendable, Codable {
             {
                 return .refuse(.acceptStyleControl)
             }
-            guard PhraseMatcher.contains(text, anyOf: closePhrases)
+            // An icon-only close control has no text to check, which is the
+            // usual barrier. A reviewed rule declaring it the close control
+            // is then the identification. Any control that does carry text
+            // must read as a close control.
+            let hasText = !PhraseMatcher.normalize(text).trimmingCharacters(in: .whitespaces).isEmpty
+            guard !hasText
+                || PhraseMatcher.contains(text, anyOf: closePhrases)
                 || PhraseMatcher.equals(text, anyOf: closeExact)
             else {
                 return .refuse(.notACloseControl)
