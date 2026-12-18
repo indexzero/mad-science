@@ -122,6 +122,18 @@ enum AXBridge {
             width: Double(extent.width), height: Double(extent.height))
     }
 
+    /// Scheme, host, port, and path only.
+    static func strippedURL(_ text: String) -> String? {
+        guard var components = URLComponents(string: text),
+              components.scheme == "http" || components.scheme == "https"
+        else { return nil }
+        components.query = nil
+        components.fragment = nil
+        components.user = nil
+        components.password = nil
+        return components.string
+    }
+
     static func urlString(_ value: Any?) -> String? {
         if let url = value as? URL { return url.absoluteString }
         if let url = value as? NSURL { return url.absoluteString }
@@ -146,15 +158,21 @@ enum AXBridge {
     @discardableResult
     static func requestWebAccessibility(app: AXUIElement, bundleID: String) -> String? {
         guard chromiumBundlePrefixes.contains(where: { bundleID.hasPrefix($0) }) else { return nil }
-        var accepted: String?
-        var codes: [String: Int] = [:]
-        for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
-            let error = AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue)
-            codes[name] = Int(error.rawValue)
-            if error == .success, accepted == nil { accepted = name }
+        let name = "AXEnhancedUserInterface"
+        // Asking again while it is already on makes Chromium rebuild the
+        // tree, and for a moment that tree has no press actions. Ask once.
+        if let current = copy(app, name), CFGetTypeID(current) == CFBooleanGetTypeID(),
+           CFBooleanGetValue((current as! CFBoolean))
+        {
+            lastAccessibilityRequestCodes = [name + ".alreadyOn": 0]
+            return name
         }
-        lastAccessibilityRequestCodes = codes
-        return accepted
+        let error = AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue)
+        lastAccessibilityRequestCodes = [name: Int(error.rawValue)]
+        // Chromium switches to its complete mode about two seconds after the
+        // request. A capture taken sooner sees a reduced tree.
+        Thread.sleep(forTimeInterval: 2.6)
+        return error == .success ? name : nil
     }
 
     /// Raw `AXError` codes from the most recent request, by attribute name.
@@ -284,6 +302,9 @@ enum AXBridge {
         }
         if role == "AXWebArea" {
             node.url = urlString(attributes["AXURL"])
+        } else if role == "AXLink", let raw = urlString(attributes["AXURL"]) {
+            // Where a link goes, without its query string or fragment.
+            node.url = strippedURL(raw)
         }
         return node
     }

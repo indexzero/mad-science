@@ -358,6 +358,13 @@ enum ProbeCLI {
         let webAreaTree = wholeWindow ? (captured.first { $0.role == "AXWebArea" }?.node ?? captured) : captured
         let condition = PageClassifier.standard.classify(webAreaTree)
         let signedOut = markers(arguments).evaluate(webAreaTree)
+        // Signed-in pages of a live subject are out of scope. Nothing about
+        // one is stored or printed.
+        if session.isLive, signedOut == .signedIn {
+            throw ProbeError.refused(.notSignedOut)
+        }
+        let interactive = webAreaTree.all { $0.isInteractive && $0.role != "AXStaticText" }
+        let unnamed = interactive.filter { $0.node.name.isEmpty }.count
 
         var result: [String: Any] = [
             "pin": session.pinJSON,
@@ -370,6 +377,8 @@ enum ProbeCLI {
             "condition": describe(condition),
             "signedOut": signedOut.rawValue,
             "projectionVersion": ProjectedNode.version,
+            "interactive": interactive.count,
+            "interactiveUnnamed": unnamed,
         ]
         if let request = session.accessibilityRequest { result["accessibilityRequest"] = request }
 
@@ -682,8 +691,9 @@ enum ProbeCLI {
         case .overlay(let facts):
             // An overlay is page content. It may be closed through its own
             // close control; anything behind it waits until it is gone.
+            // It blocks only a control it actually covers.
             let inside = located.path.starts(with: facts.containerPath)
-            if !(inside && actionClass == .dismissOverlay) && !inside {
+            if !inside && facts.covers(located.node) {
                 throw ProbeError.condition("overlay-present")
             }
         case .clear:
@@ -778,6 +788,9 @@ enum ProbeCLI {
                 "kind": "overlay", "containerPath": facts.containerPath,
                 "hasAcceptControl": facts.hasAcceptControl,
             ]
+            if let frame = facts.frame {
+                result["frame"] = ["x": frame.x, "y": frame.y, "width": frame.width, "height": frame.height]
+            }
             if let path = facts.closeControlPath { result["closeControlPath"] = path }
             return result
         }

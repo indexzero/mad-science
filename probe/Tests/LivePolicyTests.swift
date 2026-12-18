@@ -370,6 +370,42 @@ final class PageClassifierTests: XCTestCase {
         XCTAssertEqual(classifier.classify(fullPage(extra: [footer])), .clear)
     }
 
+    func testADialogWithNoSizeOnScreenIsNotAnOverlay() {
+        // Measured on a live page: an alert dialog that is always in the
+        // tree, zero pixels tall, inside an empty panel.
+        let stray = AXNode(
+            role: "AXGroup", subrole: "AXApplicationAlertDialog", label: "Confirm clear all selections",
+            frame: .init(x: 863, y: 275, width: 343, height: 0),
+            children: [button("Cancel"), button("Clear All")])
+        XCTAssertEqual(classifier.classify(fullPage(extra: [stray])), .clear)
+    }
+
+    func testAZeroSizeDialogCannotRaiseAChallengeEither() {
+        let stray = AXNode(
+            role: "AXGroup", subrole: "AXApplicationAlertDialog", label: "Security check",
+            frame: .init(x: 0, y: 0, width: 0, height: 0),
+            children: [staticText("Verify you are human")])
+        XCTAssertEqual(classifier.classify(fullPage(extra: [stray])), .clear)
+    }
+
+    func testAnOverlayBlocksOnlyWhatItCovers() {
+        let promo = AXNode(
+            role: "AXGroup", subrole: "AXApplicationDialog", label: "Welcome offer",
+            frame: .init(x: 100, y: 100, width: 400, height: 300),
+            children: [button("Close")])
+        guard case .overlay(let facts) = classifier.classify(fullPage(extra: [promo])) else {
+            return XCTFail("expected an overlay")
+        }
+        var under = button("Selection under the overlay")
+        under.frame = .init(x: 200, y: 200, width: 80, height: 30)
+        var beside = button("Selection beside the overlay")
+        beside.frame = .init(x: 700, y: 200, width: 80, height: 30)
+        XCTAssertTrue(facts.covers(under))
+        XCTAssertFalse(facts.covers(beside))
+        // With no geometry to go on, assume it is in the way.
+        XCTAssertTrue(facts.covers(button("No frame")))
+    }
+
     func testAChallengeIsNeverMistakenForADismissableOverlay() {
         let dialog = AXNode(
             role: "AXGroup", subrole: "AXApplicationDialog", label: "Security check",

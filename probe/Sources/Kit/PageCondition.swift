@@ -15,6 +15,17 @@ public struct OverlayFacts: Equatable, Sendable {
     public var closeControlPath: [Int]?
     /// True when the overlay also offers an accept, claim, or consent control.
     public var hasAcceptControl: Bool
+    /// Where the overlay sits on screen, when the browser reports it.
+    public var frame: AXNode.Frame?
+
+    /// Whether the overlay actually covers a control. An overlay elsewhere
+    /// on the page does not block a control it does not cover.
+    public func covers(_ control: AXNode) -> Bool {
+        guard let frame, let target = control.frame, !target.isEmpty else { return true }
+        let center = target.center
+        return center.x >= frame.x && center.x <= frame.x + frame.width
+            && center.y >= frame.y && center.y <= frame.y + frame.height
+    }
 }
 
 public enum PageCondition: Equatable, Sendable {
@@ -98,7 +109,8 @@ public struct PageClassifier: Equatable, Sendable, Codable {
         let sparse = webArea.nodeCount <= sparsePageNodeLimit
         var prominent: [String] = [webArea.name]
         prominent += webArea.all { $0.role == "AXHeading" }.map { $0.node.descriptiveText(limit: 200) }
-        prominent += webArea.all { Self.isDialog($0) }.map { $0.node.descriptiveText(limit: 400) }
+        prominent += webArea.all { Self.isDialog($0) && Self.isOnScreen($0) }
+            .map { $0.node.descriptiveText(limit: 400) }
         let scope = sparse ? [webArea.descriptiveText(limit: 2000)] + prominent : prominent
 
         func matches(_ phrases: [String]) -> Bool {
@@ -119,8 +131,16 @@ public struct PageClassifier: Equatable, Sendable, Codable {
 
     // MARK: Overlays
 
+    /// A dialog that takes up no room on screen is not in anyone's way. Sites
+    /// leave such elements in the tree permanently; treating one as an
+    /// overlay would stop every other action for nothing.
+    static func isOnScreen(_ node: AXNode) -> Bool {
+        guard let frame = node.frame else { return true }
+        return frame.width >= 24 && frame.height >= 24
+    }
+
     func overlay(in webArea: AXNode) -> OverlayFacts? {
-        guard let dialog = webArea.first(where: { Self.isDialog($0) }) else { return nil }
+        guard let dialog = webArea.first(where: { Self.isDialog($0) && Self.isOnScreen($0) }) else { return nil }
         let controls = dialog.node.all { $0.isInteractive && !$0.isTextEntry }
         var closePath: [Int]?
         var hasAccept = false
@@ -142,6 +162,7 @@ public struct PageClassifier: Equatable, Sendable, Codable {
         return OverlayFacts(
             containerPath: dialog.path,
             closeControlPath: closePath,
-            hasAcceptControl: hasAccept)
+            hasAcceptControl: hasAccept,
+            frame: dialog.node.frame)
     }
 }
