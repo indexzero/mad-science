@@ -63,16 +63,17 @@ and by `AXPress` and cannot be reached by keyboard at all.
 | Fixture | `AXPress` | Pointer | Space | Return |
 |---|---|---|---|---|
 | odds cell (`div`) | works | works | not reachable | not reachable |
+| promo close (`div`, icon only) | works | works | not reachable | not reachable |
 | slip tabs (`div`s) | works | works | not reachable | not reachable |
 | remove icon (unnamed `button`) | works | works | works | works |
 | market disclosure (`button`, no state) | works | works | works | works |
 | author-correct | works | works | works | works |
 
-The unnamed button and the stateless disclosure are operable; their barrier
-is a missing name and a missing state, which a keyboard user can press but a
-VoiceOver user cannot identify. The promo overlay row is omitted: it was run
-before the probe learned to close an icon-only close control and must be
-rerun.
+20 of 28 trials produced the declared effect; the 8 that did not are the
+keyboard trials on the three `div` controls. The unnamed button and the
+stateless disclosure are operable; their barrier is a missing name and a
+missing state, which a keyboard user can press but a VoiceOver user cannot
+identify.
 
 ## Probe findings that changed the harness
 
