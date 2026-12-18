@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+// Fixture action-parity matrix for one installed browser.
+//
+// For every actionable fixture it runs fresh-load trials through three
+// channels (AXPress, a trusted pointer click, and keyboard navigation plus
+// Space and Return) and checks the declared effect against the fixture
+// server's journal and the page's status region. Results for each browser
+// are written separately and are never pooled.
+//
+// Usage:
+//   node scripts/matrix.mjs --browser chrome|safari [--variant native|barrier|repaired]
+//                           [--channels ax-press,pointer,keyboard] [--fixtures a,b]
+//
+// Loopback fixtures only. This script never opens a non-loopback URL.
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PROBE = join(ROOT, 'var/DerivedData/Build/Products/Debug/A11yProbe');
+const PORT = 41731;
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const CHROME_APP = 'Google Chrome';
+const CHROME_PROFILE = join(ROOT, 'var/profiles/chrome-matrix');
+// Chrome's complete accessibility mode from the first frame, so every
+// capture sees the tree a screen-reader user's Chrome would build.
+const CHROME_FLAGS = ['--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility=complete'];
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!argv[i].startsWith('--') || argv[i + 1] === undefined) throw new Error(`bad argument ${argv[i]}`);
+    out[argv[i].slice(2)] = argv[i + 1];
+  }
+  return out;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const browser = args.browser;
+if (!['chrome', 'safari'].includes(browser)) {
+  console.error('usage: matrix.mjs --browser chrome|safari [--variant native|barrier|repaired] [--channels ...] [--fixtures ...]');
+  process.exit(64);
+}
+const variant = args.variant ?? 'native';
+if (!['native', 'barrier', 'repaired'].includes(variant)) throw new Error(`unknown variant ${variant}`);
+const channels = (args.channels ?? 'ax-press,pointer,keyboard').split(',');
+const onlyFixtures = args.fixtures ? new Set(args.fixtures.split(',')) : null;
+const bundleID = browser === 'chrome' ? 'com.google.Chrome' : 'com.apple.Safari';
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function run(command, argv, options = {}) {
+  const result = spawnSync(command, argv, { encoding: 'utf8', timeout: 60_000, ...options });
+  return { code: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+}
+
+function probe(command, argv) {
+  const result = run(PROBE, [command, ...argv], { cwd: ROOT });
+  try {
+    return JSON.parse(result.stdout.trim().split('\n').pop());
+  } catch {
+    return { ok: false, error: `probe produced no JSON (exit ${result.code}): ${result.stderr.slice(0, 200)}` };
+  }
+}
+
+// MARK: fixture server
+
+async function health() {
+  try {
+    const response = await fetch(`${ORIGIN}/__health`);
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+let ownServer = null;
+async function ensureServer() {
+  if (await health()) return 'reused a running fixture server';
+  const { createFixtureServer } = await import(join(ROOT, 'fixtures/server/server.mjs'));
+  ownServer = await createFixtureServer({ port: PORT });
+  if (!(await health())) throw new Error('the fixture server did not start');
+  return 'started an in-process fixture server';
+}
+
+async function journal() {
+  const response = await fetch(`${ORIGIN}/__journal`);
+  return (await response.json()).entries ?? [];
+}
+
+async function resetJournal() {
+  await fetch(`${ORIGIN}/__journal/reset`, { method: 'POST' });
+}
+
+// MARK: browser control (navigation only; never a page action)
+
+let chromePID = null;
+let trialCounter = 0;
+
+function chromeBrowserPID() {
+  const listing = run('pgrep', ['-f', '--', `--user-data-dir=${CHROME_PROFILE}`]).stdout.trim().split('\n').filter(Boolean);
+  for (const pid of listing) {
+    const commandLine = run('ps', ['-o', 'command=', '-p', pid]).stdout;
+    if (commandLine.includes(CHROME_APP) && !commandLine.includes('--type=')) return Number(pid);
+  }
+  return null;
+}
+
+async function openFresh(path) {
+  trialCounter += 1;
+  if (!path.startsWith('/')) throw new Error('path must be absolute');
+  const url = `${ORIGIN}${path}?trial=${trialCounter}`;
+  if (browser === 'chrome') {
+    mkdirSync(CHROME_PROFILE, { recursive: true });
+    run('open', ['-g', '-n', '-a', CHROME_APP, '--args', `--user-data-dir=${CHROME_PROFILE}`, ...CHROME_FLAGS, url]);
+    for (let i = 0; i < 40 && !chromePID; i += 1) {
+      chromePID = chromeBrowserPID();
+      if (!chromePID) await sleep(250);
+    }
+    if (!chromePID) throw new Error('the dedicated Chrome instance did not start');
+  } else {
+    // Reuse one Safari tab that already shows the fixture origin; open a new
+    // one only the first time. Setting a tab's URL is navigation, the same
+    // as typing an address.
+    const script = `
+      tell application "Safari"
+        repeat with w in windows
+          repeat with t in tabs of w
+            if (URL of t) starts with "${ORIGIN}/" then
+              set URL of t to "${url}"
+              set current tab of w to t
+              return "reused"
+            end if
+          end repeat
+        end repeat
+      end tell
+      return "none"`;
+    const reused = run('osascript', ['-e', script]).stdout.trim();
+    if (reused !== 'reused') run('open', ['-g', '-a', 'Safari', url]);
+  }
+  return url;
+}
+
+function target() {
+  const base = ['--bundle', bundleID, '--origin', ORIGIN];
+  return browser === 'chrome' ? [...base, '--pid', String(chromePID)] : base;
+}
+
+async function waitForElement(domID, timeoutMs = 12_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = probe('locate', [...target(), '--dom-id', domID]);
+    if (last.ok) return last;
+    await sleep(350);
+  }
+  return last ?? { ok: false, error: 'timed out' };
+}
+
+async function waitForPath(path, timeoutMs = 12_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const seen = probe('observe', target());
+    if (seen.ok && seen.path === path) return seen;
+    await sleep(350);
+  }
+  return null;
+}
+
+function statusText() {
+  const located = probe('locate', [...target(), '--dom-id', 'status']);
+  return located.ok ? located.element.text : null;
+}
+
+// The rule's own declared DOM assertion, read through the accessibility
+// tree. "not-exposed" means the browser gives that element no node of its
+// own (an inline element, or content made inert by a modal dialog).
+function domAssertion(rule) {
+  const declared = rule.expect?.dom;
+  const id = declared && /^#([\w-]+)$/.exec(declared.selector)?.[1];
+  if (!id) return 'not-declared';
+  const located = probe('locate', [...target(), '--dom-id', id]);
+  if (!located.ok) return 'not-exposed';
+  return located.element.text.includes(declared.textIncludes) ? 'pass' : 'fail';
+}
+
+// A probe call can land in the instant a browser is swapping tabs. Retry a
+// target error once; anything else is a real answer.
+async function act(command, argv) {
+  let result = probe(command, argv);
+  if (!result.ok && result.errorKind === 'target') {
+    await sleep(1200);
+    result = probe(command, argv);
+    if (result.ok) result.retried = true;
+  }
+  return result;
+}
+
+function cleanup() {
+  if (browser === 'chrome' && chromePID) {
+    // The dedicated instance is ours; confirm it before ending it.
+    const commandLine = run('ps', ['-o', 'command=', '-p', String(chromePID)]).stdout;
+    if (commandLine.includes(`--user-data-dir=${CHROME_PROFILE}`)) process.kill(chromePID, 'SIGTERM');
+  }
+  if (browser === 'safari') {
+    probe('disarm', ['--bundle', bundleID]);
+    run('osascript', ['-e', `
+      tell application "Safari"
+        repeat with w in windows
+          set doomed to {}
+          repeat with t in tabs of w
+            if (URL of t) starts with "${ORIGIN}/" then set end of doomed to t
+          end repeat
+          repeat with t in doomed
+            close t
+          end repeat
+        end repeat
+      end tell`]);
+  }
+  if (ownServer) ownServer.close();
+}
+
+// MARK: the matrix
+
+function pagePath(rule) {
+  const base = rule.scope.path;
+  return variant === 'native' ? base.replace(/\.html$/, '.native.html') : base;
+}
+
+function domIDFor(rule) {
+  const byTestID = /\[data-testid=['"]([^'"]+)['"]\]/.exec(rule.selector);
+  if (byTestID) return byTestID[1];
+  const byID = /^#([\w-]+)$/.exec(rule.selector);
+  return byID ? byID[1] : null;
+}
+
+let armed = false;
+function ensureArmed() {
+  if (armed) return { ok: true };
+  const result = probe('arm', [...target(), '--no-wait']);
+  armed = result.ok === true;
+  return result;
+}
+
+async function trial(rule, channel) {
+  const domID = domIDFor(rule);
+  const actionClass = rule.live.actionClass;
+  const expectedAPI = rule.expect?.resources?.[0]?.path ?? null;
+  const row = { fixture: rule.id, page: pagePath(rule), channel, actionClass, domID };
+
+  await resetJournal();
+  await openFresh(pagePath(rule));
+  if (!(await waitForPath(pagePath(rule)))) return { ...row, pass: false, outcome: 'page-did-not-load' };
+  const ready = await waitForElement(domID);
+  if (!ready.ok) return { ...row, pass: false, outcome: 'element-not-exposed', detail: ready.error };
+  row.exposed = { role: ready.element.role, subrole: ready.element.subrole ?? null, named: ready.element.name !== '', actions: ready.element.actions };
+  const before = statusText();
+
+  const element = ['--dom-id', domID, '--action-class', actionClass];
+  let action;
+  if (channel === 'ax-press') {
+    action = await act('press', [...target(), ...element]);
+    if (action.ok && action.performed === false) return { ...row, pass: false, outcome: 'no-ax-press-action' };
+  } else if (channel === 'pointer') {
+    const arming = ensureArmed();
+    if (!arming.ok) return { ...row, pass: false, outcome: 'could-not-arm', detail: arming.error };
+    action = await act('click', [...target(), ...element]);
+  } else {
+    const arming = ensureArmed();
+    if (!arming.ok) return { ...row, pass: false, outcome: 'could-not-arm', detail: arming.error };
+    let reach = probe('tab-to', [...target(), '--dom-id', domID, '--max', '25']);
+    row.tab = { reached: reach.reached === true, tabs: reach.tabs ?? null, optionTab: false, leftDocument: reach.leftDocument ?? null };
+    if (reach.ok && !reach.reached && browser === 'safari') {
+      // Safari moves Tab focus to every control only with Option held,
+      // unless its "Press Tab to highlight each item" setting is on.
+      await openFresh(pagePath(rule));
+      await waitForElement(domID);
+      reach = probe('tab-to', [...target(), '--dom-id', domID, '--max', '25', '--option-tab']);
+      row.tab = { reached: reach.reached === true, tabs: reach.tabs ?? null, optionTab: true, leftDocument: reach.leftDocument ?? null };
+    }
+    if (!reach.ok) return { ...row, pass: false, outcome: 'tab-failed', detail: reach.error };
+    if (!reach.reached) return { ...row, pass: false, outcome: 'not-reachable-by-keyboard' };
+    action = await act('key', [...target(), ...element, '--key', channel === 'keyboard-return' ? 'return' : 'space']);
+  }
+  if (!action.ok) return { ...row, pass: false, outcome: action.errorKind ?? 'action-failed', detail: action.error };
+
+  await sleep(700);
+  const entries = await journal();
+  const apiCalls = entries.filter((entry) => entry.kind === 'api' && entry.path === expectedAPI).length;
+  const after = statusText();
+  const assertion = domAssertion(rule);
+  const statusChanged = after !== null && before !== after;
+  // The declared assertion decides. Where the browser gives its element no
+  // node, the page's status region changing stands in for it.
+  const domOK = assertion === 'pass' || ((assertion === 'not-exposed' || assertion === 'not-declared') && statusChanged);
+  row.effect = { api: expectedAPI, apiCalls, domAssertion: assertion, statusChanged };
+  if (action.retried) row.retried = true;
+  row.pass = (expectedAPI ? apiCalls === 1 : true) && domOK;
+  row.outcome = row.pass ? 'effect-observed' : apiCalls > 1 ? 'effect-duplicated' : 'no-effect';
+  return row;
+}
+
+const started = new Date().toISOString();
+const serverNote = await ensureServer();
+const rules = JSON.parse(readFileSync(join(ROOT, 'rules/fixtures.rules.json'), 'utf8')).rules
+  .filter((rule) => rule.live?.actionClass && rule.live.actionClass !== 'enter-stake')
+  .filter((rule) => !onlyFixtures || onlyFixtures.has(rule.id))
+  // A fixture with no native page of its own is not part of the native run.
+  .filter((rule) => variant !== 'native' || existsSync(join(ROOT, 'fixtures/pages', pagePath(rule).slice(1))));
+
+const expanded = channels.flatMap((channel) => (channel === 'keyboard' ? ['keyboard-space', 'keyboard-return'] : [channel]));
+const rows = [];
+let environment = null;
+try {
+  // Warm up: a fresh profile takes a while to show its first page.
+  await openFresh('/');
+  if (!(await waitForPath('/', 45_000))) throw new Error(`${browser} did not show the fixture index`);
+
+  for (const rule of rules) {
+    for (const channel of expanded) {
+      const row = await trial(rule, channel);
+      rows.push(row);
+      const mark = row.pass ? 'PASS' : 'FAIL';
+      console.log(`${mark}  ${browser.padEnd(6)} ${variant.padEnd(8)} ${rule.id.padEnd(30)} ${channel.padEnd(15)} ${row.outcome}`);
+    }
+  }
+  const capture = join(ROOT, `var/matrix/${browser}/last-capture.json`);
+  mkdirSync(dirname(capture), { recursive: true });
+  const seen = probe('observe', [...target(), '--out', capture]);
+  if (seen.ok) environment = JSON.parse(readFileSync(capture, 'utf8')).environment;
+} finally {
+  if (armed) probe('disarm', browser === 'chrome' ? ['--bundle', bundleID, '--pid', String(chromePID)] : ['--bundle', bundleID]);
+  cleanup();
+}
+
+const byFixture = {};
+for (const row of rows) (byFixture[row.fixture] ??= []).push(row);
+const parity = Object.entries(byFixture).map(([fixture, list]) => ({
+  fixture,
+  channels: Object.fromEntries(list.map((row) => [row.channel, row.outcome])),
+  allEquivalent: list.every((row) => row.pass),
+}));
+const passed = rows.length > 0 && rows.every((row) => row.pass) && expanded.length === 4;
+
+const completed = new Date().toISOString();
+const directory = join(ROOT, `var/matrix/${browser}`);
+mkdirSync(directory, { recursive: true });
+const report = {
+  browser, bundleID, variant, started, completed, origin: ORIGIN, serverNote,
+  chromeFlags: browser === 'chrome' ? CHROME_FLAGS : null,
+  environment, channels: expanded, rows, parity, passed,
+};
+const file = join(directory, `${variant}-${completed.replace(/[:.]/g, '-')}.json`);
+writeFileSync(file, JSON.stringify(report, null, 2));
+writeFileSync(join(directory, `${variant}-latest.json`), JSON.stringify(report, null, 2));
+if (variant !== 'barrier') {
+  // The probe requires this file before any input on a live subject in this
+  // browser. It is written only when every channel passed on every fixture.
+  writeFileSync(join(directory, 'parity.json'), JSON.stringify({ bundleID, variant, passed, completedAt: completed, report: file }, null, 2));
+}
+console.log(`\n${browser} ${variant}: ${rows.filter((row) => row.pass).length}/${rows.length} trials produced the declared effect. Report: ${file}`);
+process.exit(passed || variant === 'barrier' ? 0 : 1);

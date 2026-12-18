@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "fixture-odds-cell",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/odds-cell.html", "frame": "top" },
+      "selector": "[data-testid='odds-home']",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "button",
+        "aria-label": "Home win, 2.10",
+        "tabindex": "0",
+        "keyboardActivation": true
+      },
+      "expect": {
+        "axRole": "AXButton",
+        "axName": "Home win, 2.10",
+        "dom": { "selector": "#slip-count", "textIncludes": "1" },
+        "resources": [{ "path": "/api/slip/add", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "add-selection" }
+    },
+    {
+      "id": "fixture-remove-icon",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/remove-icon.html", "frame": "top" },
+      "selector": "[data-testid='remove-selection']",
+      "expectedMatches": 1,
+      "targetHasNativeRole": true,
+      "patch": {
+        "aria-label": "Remove Home win, 2.10"
+      },
+      "expect": {
+        "axRole": "AXButton",
+        "axName": "Remove Home win, 2.10",
+        "dom": { "selector": "#slip-count", "textIncludes": "0" },
+        "resources": [{ "path": "/api/slip/remove", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "remove-selection" }
+    },
+    {
+      "id": "fixture-stake-field",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/stake-field.html", "frame": "top" },
+      "selector": "[data-testid='stake']",
+      "expectedMatches": 1,
+      "targetHasNativeRole": true,
+      "patch": {
+        "aria-label": "Stake in play chips"
+      },
+      "expect": {
+        "axRole": "AXTextField",
+        "axName": "Stake in play chips"
+      }
+    },
+    {
+      "id": "fixture-stake-error-field",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/stake-error.html", "frame": "top" },
+      "selector": "[data-testid='stake']",
+      "expectedMatches": 1,
+      "patch": {
+        "aria-describedby": "stake-error",
+        "aria-invalid": { "bind": { "selector": "#stake-error", "when": "visible" } }
+      },
+      "expect": {
+        "axRole": "AXTextField",
+        "axName": "Stake (play chips, 1 to 500)",
+        "dom": { "selector": "#stake-error", "textIncludes": "Enter a whole number of play chips" },
+        "resources": [{ "path": "/api/slip/stake", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "enter-stake" }
+    },
+    {
+      "id": "fixture-stake-error-message",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/stake-error.html", "frame": "top" },
+      "selector": "#stake-error",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "alert"
+      },
+      "expect": {
+        "axRole": "AXGroup"
+      }
+    },
+    {
+      "id": "fixture-promo-dialog",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/promo-overlay.html", "frame": "top" },
+      "selector": "#promo",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "dialog",
+        "aria-labelledby": "promo-title"
+      },
+      "expect": {
+        "axRole": "AXGroup",
+        "axName": "Double chips weekend"
+      }
+    },
+    {
+      "id": "fixture-promo-close",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/promo-overlay.html", "frame": "top" },
+      "selector": "[data-testid='promo-close']",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "button",
+        "aria-label": "Close offer",
+        "tabindex": "0",
+        "keyboardActivation": true
+      },
+      "expect": {
+        "axRole": "AXButton",
+        "axName": "Close offer",
+        "dom": { "selector": "#status", "textIncludes": "Offer closed" },
+        "resources": [{ "path": "/api/promo/close", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "dismiss-overlay" }
+    },
+    {
+      "id": "fixture-live-odds",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/live-odds.html", "frame": "top" },
+      "selector": "#odds-list",
+      "expectedMatches": 1,
+      "patch": {
+        "aria-live": "polite"
+      },
+      "expect": {
+        "axRole": "AXList"
+      }
+    },
+    {
+      "id": "fixture-market-disclosure",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/market-disclosure.html", "frame": "top" },
+      "selector": "[data-testid='market-toggle']",
+      "expectedMatches": 1,
+      "patch": {
+        "aria-expanded": { "bind": { "selector": "#market-panel", "when": "visible" } },
+        "aria-controls": "market-panel"
+      },
+      "expect": {
+        "axRole": "AXButton",
+        "axName": "More markets",
+        "dom": { "selector": "#status", "textIncludes": "More markets shown" },
+        "resources": [{ "path": "/api/markets/toggle", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "toggle-section" }
+    },
+    {
+      "id": "fixture-slip-tabs-singles",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/slip-tabs.html", "frame": "top" },
+      "selector": "[data-testid='tab-singles']",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "button",
+        "aria-label": "Singles",
+        "tabindex": "0",
+        "keyboardActivation": true,
+        "aria-pressed": { "bind": { "selector": "[data-testid='tab-singles']", "when": "has-class", "class": "is-active" } }
+      },
+      "expect": {
+        "axRole": "AXCheckBox",
+        "axName": "Singles",
+        "dom": { "selector": "#status", "textIncludes": "Singles slip shown" },
+        "resources": [{ "path": "/api/slip/tab", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "switch-tab" }
+    },
+    {
+      "id": "fixture-slip-tabs-parlay",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/slip-tabs.html", "frame": "top" },
+      "selector": "[data-testid='tab-parlay']",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "button",
+        "aria-label": "Parlay",
+        "tabindex": "0",
+        "keyboardActivation": true,
+        "aria-pressed": { "bind": { "selector": "[data-testid='tab-parlay']", "when": "has-class", "class": "is-active" } }
+      },
+      "expect": {
+        "axRole": "AXCheckBox",
+        "axName": "Parlay",
+        "dom": { "selector": "#status", "textIncludes": "Parlay slip shown" },
+        "resources": [{ "path": "/api/slip/tab", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "switch-tab" }
+    },
+    {
+      "id": "fixture-drift",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/drift.html", "frame": "top" },
+      "selector": "[data-testid='odds-home']",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "button",
+        "aria-label": "Home win, 2.10",
+        "tabindex": "0",
+        "keyboardActivation": true
+      }
+    },
+    {
+      "id": "fixture-author-correct",
+      "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/author-correct.html", "frame": "top" },
+      "selector": "[data-testid='odds-home']",
+      "expectedMatches": 1,
+      "patch": {
+        "role": "button",
+        "aria-label": "Home win, 2.10",
+        "aria-describedby": "match-title",
+        "tabindex": "0",
+        "keyboardActivation": true
+      },
+      "expect": {
+        "axRole": "AXButton",
+        "axName": "Home win, 2.10",
+        "dom": { "selector": "#slip-count", "textIncludes": "1" },
+        "resources": [{ "path": "/api/slip/add", "initiatorType": "fetch" }]
+      },
+      "live": { "actionClass": "add-selection" }
+    }
+  ]
+}

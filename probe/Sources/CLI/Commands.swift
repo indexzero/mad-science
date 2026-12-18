@@ -404,7 +404,11 @@ enum ProbeCLI {
     static func locate(_ arguments: Arguments) throws -> [String: Any] {
         let session = try ProbeSession.open(arguments)
         let located = try find(session, try NodeSelector(arguments))
-        return ["pin": session.pinJSON, "element": summary(located.node), "treePath": located.path]
+        var element = summary(located.node)
+        // Read-only: the element's own text, bounded. On a live subject this
+        // is page text and belongs only in ignored evidence files.
+        element["text"] = located.node.descriptiveText(limit: 240)
+        return ["pin": session.pinJSON, "element": element, "treePath": located.path]
     }
 
     static func focused(_ arguments: Arguments) throws -> [String: Any] {

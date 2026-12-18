@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stake error, native reference | Quillmarsh Play Sportsbook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="sportsbook.css">
+  <script src="sportsbook.js" defer></script>
+</head>
+<body data-fixture="stake-error" data-variant="native">
+  <header class="site-header">
+    <p class="brand"><svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="28" height="28"><path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15Z"/><path d="M5 19l8-8"/></svg>Quillmarsh Play Sportsbook</p>
+    <p class="play-note">Play money only. Play chips have no cash value and nothing here is a real wager.</p>
+  </header>
+  <main>
+    <h1>Set your stake</h1>
+    <section class="card">
+      <h2 id="slip-heading">Play slip</h2>
+      <p>Home win at 2.10, Marrow Bay Otters v Tindle Vale Herons</p>
+      <form id="stake-form" action="/api/slip/stake" method="post" novalidate>
+        <div class="field" id="stake-wrapper">
+          <label for="stake">Stake (play chips, 1 to 500)</label>
+          <!-- Native reference: the field states its validity, and the script links the error with
+               aria-describedby only while the field is invalid, then moves focus to the field. -->
+          <input type="text" inputmode="numeric" id="stake" data-testid="stake" name="stake" aria-invalid="false">
+          <p id="stake-error" class="error-msg" hidden><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg><span id="stake-error-text"></span></p>
+        </div>
+        <button type="submit" class="action">Set stake</button>
+      </form>
+    </section>
+    <p id="status" class="status" role="status">No action yet</p>
+  </main>
+  <footer class="site-footer">
+    <p>Quillmarsh is an invented sportsbook for accessibility testing. Its teams, odds, and offers are made up.</p>
+  </footer>
+</body>
+</html>

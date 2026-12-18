@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Promo overlay | Quillmarsh Play Sportsbook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="sportsbook.css">
+  <script src="sportsbook.js" defer></script>
+</head>
+<body class="has-status-bar" data-fixture="promo-overlay" data-variant="barrier">
+  <!-- #page wraps all background content. The overlay and the status line sit outside it. -->
+  <div id="page">
+    <header class="site-header">
+      <p class="brand"><svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="28" height="28"><path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15Z"/><path d="M5 19l8-8"/></svg>Quillmarsh Play Sportsbook</p>
+      <p class="play-note">Play money only. Play chips have no cash value and nothing here is a real wager.</p>
+    </header>
+    <main>
+      <h1>Weekend fixtures</h1>
+      <section class="card">
+        <h2>Lantern League, round 4</h2>
+        <ul class="plain-list">
+          <li>Marrow Bay Otters v Tindle Vale Herons</li>
+          <li>Oskerwick Rovers v Brindlemoor Kites</li>
+          <li>Fenwater Larks v Calder Pike Badgers</li>
+        </ul>
+        <button type="button" class="action" id="refresh-fixtures">Refresh fixture list</button>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <p>Quillmarsh is an invented sportsbook for accessibility testing. Its teams, odds, and offers are made up.</p>
+    </footer>
+  </div>
+  <p id="status" class="status status-bar" role="status">No action yet</p>
+  <!-- Barrier: the overlay is a plain div with no dialog role or name, nothing moves or holds focus,
+       and its close control is a div with no role or name. -->
+  <div id="promo" class="promo" hidden>
+    <div class="promo-card">
+      <div class="icon-button promo-close" id="promo-close" data-testid="promo-close"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M6 6 18 18M18 6 6 18"/></svg></div>
+      <h2 id="promo-title">Double chips weekend</h2>
+      <p>A play-money offer: every winning pick this weekend pays double play chips. There is nothing to deposit and nothing to win in cash.</p>
+      <button type="button" class="action" id="promo-claim" data-testid="promo-claim">Claim offer</button>
+    </div>
+  </div>
+</body>
+</html>

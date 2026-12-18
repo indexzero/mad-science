@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Market disclosure, native reference | Quillmarsh Play Sportsbook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="sportsbook.css">
+  <script src="sportsbook.js" defer></script>
+</head>
+<body data-fixture="market-disclosure" data-variant="native">
+  <header class="site-header">
+    <p class="brand"><svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="28" height="28"><path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15Z"/><path d="M5 19l8-8"/></svg>Quillmarsh Play Sportsbook</p>
+    <p class="play-note">Play money only. Play chips have no cash value and nothing here is a real wager.</p>
+  </header>
+  <main>
+    <h1>Match markets</h1>
+    <section class="card">
+      <h2 id="match-title">Marrow Bay Otters v Tindle Vale Herons</h2>
+      <p>Match winner: Home win 2.10, Draw 3.40, Away win 3.75.</p>
+      <!-- Native reference: details and summary carry the expanded state and the keyboard support. -->
+      <details id="market-details" class="market-details">
+        <summary id="market-toggle" data-testid="market-toggle">More markets</summary>
+        <div id="market-panel" class="market-panel">
+          <ul class="plain-list">
+            <li>Total goals over 2.5: 1.95</li>
+            <li>Both sides to score: 1.80</li>
+            <li>Level at half time: 2.25</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+    <p id="status" class="status" role="status">No action yet</p>
+  </main>
+  <footer class="site-footer">
+    <p>Quillmarsh is an invented sportsbook for accessibility testing. Its teams, odds, and offers are made up.</p>
+  </footer>
+</body>
+</html>

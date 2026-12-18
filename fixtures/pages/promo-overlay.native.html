@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Promo overlay, native reference | Quillmarsh Play Sportsbook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="sportsbook.css">
+  <script src="sportsbook.js" defer></script>
+</head>
+<body class="has-status-bar" data-fixture="promo-overlay" data-variant="native">
+  <div id="page">
+    <header class="site-header">
+      <p class="brand"><svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="28" height="28"><path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15Z"/><path d="M5 19l8-8"/></svg>Quillmarsh Play Sportsbook</p>
+      <p class="play-note">Play money only. Play chips have no cash value and nothing here is a real wager.</p>
+    </header>
+    <main>
+      <h1>Weekend fixtures</h1>
+      <section class="card">
+        <h2>Lantern League, round 4</h2>
+        <ul class="plain-list">
+          <li>Marrow Bay Otters v Tindle Vale Herons</li>
+          <li>Oskerwick Rovers v Brindlemoor Kites</li>
+          <li>Fenwater Larks v Calder Pike Badgers</li>
+        </ul>
+        <button type="button" class="action" id="refresh-fixtures">Refresh fixture list</button>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <p>Quillmarsh is an invented sportsbook for accessibility testing. Its teams, odds, and offers are made up.</p>
+    </footer>
+  </div>
+  <p id="status" class="status status-bar" role="status">No action yet</p>
+  <!-- Native reference: a modal dialog opened with showModal(). The browser supplies the role, makes the
+       page inert, holds focus inside, closes on Escape, and returns focus. The close button is a real
+       button with a text name inside a method="dialog" form. -->
+  <dialog id="promo" class="promo-dialog" aria-labelledby="promo-title">
+    <div class="promo-card">
+      <form method="dialog" class="promo-close-form">
+        <button type="submit" class="icon-button promo-close" id="promo-close" data-testid="promo-close" autofocus><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M6 6 18 18M18 6 6 18"/></svg><span class="visually-hidden">Close offer</span></button>
+      </form>
+      <h2 id="promo-title">Double chips weekend</h2>
+      <p>A play-money offer: every winning pick this weekend pays double play chips. There is nothing to deposit and nothing to win in cash.</p>
+      <button type="button" class="action" id="promo-claim" data-testid="promo-claim">Claim offer</button>
+    </div>
+  </dialog>
+</body>
+</html>

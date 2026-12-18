@@ -1,0 +1,449 @@
+/*
+ * Quillmarsh Play Sportsbook: shared fixture styles.
+ * An invented sportsbook for accessibility testing. Play money only.
+ * No external resource: no font, image, or import is loaded from anywhere.
+ */
+
+:root {
+  color-scheme: light;
+  --ink: #17232b;
+  --ink-soft: #3d4a53;
+  --paper: #f7f4ec;
+  --card: #ffffff;
+  --line: #5b6770;
+  --brand: #0c5a61;
+  --brand-ink: #ffffff;
+  --error: #a3241b;
+  --error-wash: #fdeceb;
+  --focus: #17232b;
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+/* Layout rules below set display, so make the hidden attribute always win. */
+[hidden] {
+  display: none !important;
+}
+
+html {
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+  margin-block: 0 0.5rem;
+}
+
+p {
+  margin-block: 0 0.75rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* Hides content visually but keeps it in the accessibility tree. */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Page frame */
+
+.site-header,
+.site-footer,
+main {
+  max-inline-size: 46rem;
+  margin-inline: auto;
+  padding: 1rem;
+}
+
+.site-header {
+  border-block-end: 3px solid var(--brand);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.brand-mark {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.play-note {
+  margin: 0.25rem 0 0;
+  color: var(--ink-soft);
+}
+
+.site-footer {
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  margin-block-end: 1rem;
+}
+
+.status {
+  background: var(--card);
+  border-inline-start: 4px solid var(--brand);
+  padding: 0.5rem 0.75rem;
+  margin: 0;
+}
+
+/* The promo pages keep the status line outside the background wrapper. */
+.status-bar {
+  position: fixed;
+  inset-block-end: 0;
+  inset-inline: 0;
+  z-index: 20;
+  border-block-start: 1px solid var(--line);
+}
+
+.has-status-bar {
+  padding-block-end: 4rem;
+}
+
+/* Buttons and button-like controls */
+
+button {
+  font: inherit;
+}
+
+.action,
+.pick {
+  min-block-size: 2.75rem;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--brand);
+  border-radius: 0.5rem;
+  background: var(--brand);
+  color: var(--brand-ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.outcome {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.outcome-name {
+  font-weight: 600;
+}
+
+.price-cell {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 4rem;
+  min-block-size: 2.75rem;
+  padding: 0.25rem 0.75rem;
+  border: 2px solid var(--brand);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.price {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  padding: 0;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.icon {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+/* Play slip */
+
+.slip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.slip-row p {
+  margin: 0;
+}
+
+/* Stake form */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  margin-block-end: 1rem;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.field input {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 3rem;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.field input::placeholder {
+  color: var(--ink-soft);
+  opacity: 1;
+}
+
+/* The error state is shown by a thicker border and by text, not by color alone. */
+.field.has-error input {
+  border-color: var(--error);
+  border-width: 3px;
+  background: var(--error-wash);
+}
+
+.error-msg {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  color: var(--error);
+  font-weight: 600;
+}
+
+.error-msg .icon {
+  flex: none;
+}
+
+/* Promo overlay: the barrier page builds it from divs. */
+
+.promo {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgb(23 35 43 / 0.35);
+}
+
+.promo-card {
+  position: relative;
+  inline-size: min(28rem, 100%);
+  padding: 1.5rem 1.25rem 1.25rem;
+  border: 2px solid var(--brand);
+  border-radius: 0.75rem;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.promo-card h2 {
+  padding-inline-end: 3.5rem;
+}
+
+.promo-close {
+  position: absolute;
+  inset-block-start: 0.5rem;
+  inset-inline-end: 0.5rem;
+}
+
+.promo-close-form {
+  margin: 0;
+}
+
+/* Promo overlay: the native page uses a modal dialog. Never set display on a
+   dialog unconditionally, or the closed state is lost. */
+
+dialog.promo-dialog {
+  inline-size: min(28rem, calc(100% - 2rem));
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(23 35 43 / 0.35);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Live odds. The list keeps its default markers so it stays a list everywhere. */
+
+.odds-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.odds-list li {
+  padding-block: 0.25rem;
+}
+
+.plain-list {
+  margin-block: 0 0.75rem;
+  padding-inline-start: 1.25rem;
+}
+
+/* Market disclosure */
+
+.disclosure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-block-size: 2.75rem;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--brand);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* A chevron drawn with borders: points to the inline end when closed, down when open. */
+.disclosure-toggle::before {
+  content: "";
+  flex: none;
+  inline-size: 0.5em;
+  block-size: 0.5em;
+  border-inline-end: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  rotate: -45deg;
+}
+
+.disclosure-toggle.is-open::before {
+  rotate: 45deg;
+}
+
+.market-panel {
+  margin-block-start: 0.75rem;
+}
+
+details.market-details > summary {
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* Slip type switch */
+
+.slip-switch {
+  display: flex;
+  gap: 0.5rem;
+  margin-block-end: 0.75rem;
+}
+
+.switch-option {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 6rem;
+  min-block-size: 2.75rem;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* The chosen option gets an underline bar, so it is not marked by color alone.
+   The native page is also styled from aria-pressed, so the look and the
+   exposed state cannot disagree. */
+.switch-option.is-active,
+.switch-option[aria-pressed="true"] {
+  border-color: var(--brand);
+}
+
+.switch-option.is-active::after,
+.switch-option[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.5rem 0.3rem;
+  border-block-end: 4px solid var(--brand);
+}
+
+/* Fixture index table */
+
+.fixture-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  background: var(--card);
+}
+
+.fixture-table caption {
+  padding-block-end: 0.5rem;
+  font-weight: 700;
+  text-align: start;
+}
+
+.fixture-table th,
+.fixture-table td {
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}

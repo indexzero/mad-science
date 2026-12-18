@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live odds, native reference | Quillmarsh Play Sportsbook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="sportsbook.css">
+  <script src="sportsbook.js" defer></script>
+</head>
+<body data-fixture="live-odds" data-variant="native">
+  <header class="site-header">
+    <p class="brand"><svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="28" height="28"><path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15Z"/><path d="M5 19l8-8"/></svg>Quillmarsh Play Sportsbook</p>
+    <p class="play-note">Play money only. Play chips have no cash value and nothing here is a real wager.</p>
+  </header>
+  <main>
+    <h1>Live match prices</h1>
+    <section class="card">
+      <h2 id="match-title">Marrow Bay Otters v Tindle Vale Herons</h2>
+      <p>Lantern League, round 4. The prices below move three times, once every two seconds, and then stop.</p>
+      <!-- Reference: HTML has no native live list, so the list itself is a polite live region. Each
+           change swaps in a whole list item, so the outcome and its new price are announced together. -->
+      <ul id="odds-list" class="odds-list" data-round="0" aria-live="polite">
+        <li><span class="outcome-name">Home win</span> <span class="price">2.10</span></li>
+        <li><span class="outcome-name">Draw</span> <span class="price">3.40</span></li>
+        <li><span class="outcome-name">Away win</span> <span class="price">3.75</span></li>
+      </ul>
+    </section>
+    <p id="status" class="status" role="status">No action yet</p>
+  </main>
+  <footer class="site-footer">
+    <p>Quillmarsh is an invented sportsbook for accessibility testing. Its teams, odds, and offers are made up.</p>
+  </footer>
+</body>
+</html>

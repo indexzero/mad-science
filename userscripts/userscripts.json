@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "scripts": [
+    {
+      "id": "fixture-promo-focus",
+      "enabled": true,
+      "scope": {
+        "origin": "http://127.0.0.1:41731",
+        "pathname": "/promo-overlay.html",
+        "frame": "top"
+      },
+      "file": "fixture-promo-focus.js",
+      "runAt": "document_idle"
+    }
+  ]
+}
