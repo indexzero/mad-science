@@ -11,12 +11,19 @@
 //   node scripts/matrix.mjs --browser chrome|safari|shell [--variant native|barrier|repaired]
 //                           [--channels ax-press,pointer,keyboard] [--fixtures a,b]
 //
+// `--channels capture` loads each page and saves its tree. `--channels checks`
+// runs the accessibility-tree checks in scripts/lib/ax-checks.mjs instead of
+// the action trials: names, states, error association, modal focus, live
+// regions, and pages that must stay unchanged.
+//
 // Loopback fixtures only. This script never opens a non-loopback URL.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { pageFor, scenariosFor } from './lib/ax-checks.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROBE = join(ROOT, 'var/DerivedData/Build/Products/Debug/A11yProbe');
@@ -70,6 +77,7 @@ if (!['native', 'barrier', 'repaired'].includes(variant)) throw new Error(`unkno
 // `--channels capture` loads each page and saves its tree, and sends no input.
 const channels = (args.channels ?? 'ax-press,pointer,keyboard').split(',');
 const captureOnly = channels.length === 1 && channels[0] === 'capture';
+const checksOnly = channels.length === 1 && channels[0] === 'checks';
 const onlyFixtures = args.fixtures ? new Set(args.fixtures.split(',')) : null;
 const bundleID = browser === 'chrome' ? 'com.google.Chrome' : browser === 'safari' ? 'com.apple.Safari' : SHELL_BUNDLE;
 const PORT = args.port ? Number(args.port) : variant === 'repaired' ? RULE_PORT : PRIVATE_PORT;
@@ -272,6 +280,77 @@ async function act(command, argv) {
   return result;
 }
 
+// MARK: accessibility-tree checks
+
+// What a scenario may do: read the tree, and act on one element by DOM id.
+// Every action goes through the probe and its policy, like a trial does.
+function checkContext(page, allRules) {
+  const onPage = ['--expect-path', page];
+  const outcome = (result) => ({ ok: result.ok === true && result.performed !== false && result.reached !== false, error: result.error ?? (result.reached === false ? 'not reachable by Tab' : result.performed === false ? 'no press action' : '') });
+  let captures = 0;
+  return {
+    variant,
+    browser,
+    sleep,
+    ruleName: (id) => allRules.find((rule) => rule.id === id)?.expect?.axName ?? null,
+    async capture() {
+      captures += 1;
+      const file = join(ROOT, `var/matrix/${browser}/checks/${variant}${page.replace(/\.html$/, '')}-${captures}.json`);
+      mkdirSync(dirname(file), { recursive: true });
+      const seen = probe('observe', [...target(), '--out', file]);
+      return seen.ok ? JSON.parse(readFileSync(file, 'utf8')).tree : null;
+    },
+    async press(id, actionClass) {
+      return outcome(await act('press', [...target(), '--dom-id', id, '--action-class', actionClass, ...onPage]));
+    },
+    async click(id, actionClass) {
+      const arming = ensureArmed();
+      if (!arming.ok) return { ok: false, error: arming.error };
+      return outcome(await act('click', [...target(), '--dom-id', id, '--action-class', actionClass, ...onPage]));
+    },
+    async tabTo(id) {
+      const arming = ensureArmed();
+      if (!arming.ok) return { ok: false, error: arming.error };
+      let reach = probe('tab-to', [...target(), '--dom-id', id, '--max', '25', ...onPage]);
+      if (reach.ok && !reach.reached && browser !== 'chrome') {
+        reach = probe('tab-to', [...target(), '--dom-id', id, '--max', '25', '--option-tab', ...onPage]);
+      }
+      return outcome(reach);
+    },
+    async type(id, digits) {
+      return outcome(probe('type', [...target(), '--dom-id', id, '--text', digits, ...onPage]));
+    },
+    async key(id, actionClass, name) {
+      return outcome(probe('key', [...target(), '--dom-id', id, '--action-class', actionClass, '--key', name, ...onPage]));
+    },
+  };
+}
+
+async function runChecks(allRules) {
+  const results = [];
+  for (const scenario of scenariosFor(variant, onlyFixtures)) {
+    const page = pageFor(scenario, variant);
+    if (!existsSync(join(ROOT, 'fixtures/pages', page.slice(1)))) continue;
+    await openFresh(page);
+    let checks;
+    if (!(await waitForPath(page))) {
+      checks = [{ check: 'the page loaded', pass: false, detail: 'page-did-not-load' }];
+    } else {
+      await sleep(500);
+      try {
+        checks = await scenario.run(checkContext(page, allRules));
+      } catch (error) {
+        checks = [{ check: 'the scenario ran', pass: false, detail: String(error?.message ?? error) }];
+      }
+    }
+    for (const item of checks) {
+      results.push({ fixture: scenario.fixture, page, about: scenario.about, ...item });
+      console.log(`${item.pass ? 'PASS' : 'FAIL'}  ${browser.padEnd(6)} ${variant.padEnd(8)} ${scenario.fixture.padEnd(18)} ${item.check}${item.pass || !item.detail ? '' : `  (${item.detail})`}`);
+    }
+  }
+  return results;
+}
+
 function cleanup() {
   if (browser === 'shell' && shellPID) {
     try { process.kill(shellPID, 'SIGTERM'); } catch { /* already gone */ }
@@ -401,9 +480,26 @@ async function trial(rule, channel) {
   return row;
 }
 
+// A fixture repaired by a site script has no rule to take its trial from, so
+// its trial is declared here in the same shape: the page, the control, the
+// action class, and the effect that must be observed.
+const SCRIPT_FIXTURES = [
+  {
+    id: 'fixture-odds-grid',
+    scope: { path: '/odds-grid.html' },
+    selector: '#cell-0',
+    live: { actionClass: 'add-selection' },
+    expect: {
+      resources: [{ path: '/api/slip/add' }],
+      dom: { selector: '#slip-count', textIncludes: '1' },
+    },
+  },
+];
+
 const started = new Date().toISOString();
 const serverNote = await ensureServer();
-const rules = JSON.parse(readFileSync(join(ROOT, 'rules/fixtures.rules.json'), 'utf8')).rules
+const fixtureRules = JSON.parse(readFileSync(join(ROOT, 'rules/fixtures.rules.json'), 'utf8')).rules;
+const rules = [...fixtureRules, ...SCRIPT_FIXTURES]
   .filter((rule) => rule.live?.actionClass && rule.live.actionClass !== 'enter-stake')
   .filter((rule) => !onlyFixtures || onlyFixtures.has(rule.id))
   // A fixture with no native page of its own is not part of the native run.
@@ -427,7 +523,26 @@ try {
     if (!arming.ok) throw new Error(`could not bring ${browser} forward: ${arming.error}`);
   }
 
-  for (const rule of rules) {
+  if (checksOnly) {
+    const checks = await runChecks(fixtureRules);
+    const capture = join(ROOT, `var/matrix/${browser}/last-capture.json`);
+    const seen = probe('observe', [...target(), '--out', capture]);
+    const completedAt = new Date().toISOString();
+    const report = {
+      browser, bundleID, variant, started, completed: completedAt, origin: ORIGIN, serverNote,
+      chromeFlags: browser === 'chrome' ? CHROME_FLAGS : null,
+      environment: seen.ok ? JSON.parse(readFileSync(capture, 'utf8')).environment : null,
+      passed: checks.length > 0 && checks.every((item) => item.pass),
+      total: checks.length, failed: checks.filter((item) => !item.pass).length, checks,
+    };
+    const directory = join(ROOT, `var/matrix/${browser}`);
+    const file = join(directory, `checks-${variant}-${completedAt.replace(/[:.]/g, '-')}.json`);
+    writeFileSync(file, JSON.stringify(report, null, 2));
+    writeFileSync(join(directory, `checks-${variant}-latest.json`), JSON.stringify(report, null, 2));
+    console.log(`\n${browser} ${variant}: ${report.total - report.failed}/${report.total} accessibility-tree checks passed. Report: ${file}`);
+    process.exitCode = report.passed ? 0 : 1;
+  }
+  for (const rule of checksOnly ? [] : rules) {
     if (captureOnly) {
       if (seenPages.has(pagePath(rule))) continue;
       seenPages.add(pagePath(rule));
@@ -454,6 +569,9 @@ try {
   }
   cleanup();
 }
+// A checks run has written its own report. It says nothing about action
+// parity, so it leaves the trial report and parity.json alone.
+if (checksOnly) process.exit(process.exitCode ?? 1);
 
 const byFixture = {};
 for (const row of rows) (byFixture[row.fixture] ??= []).push(row);
