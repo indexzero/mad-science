@@ -36,10 +36,12 @@ const PROBE = join(ROOT, 'var/DerivedData/Build/Products/Debug/A11yProbe');
 const RULE_PORT = 41731;
 const PRIVATE_PORT = 41741;
 const CHROME_APP = 'Google Chrome';
-const CHROME_PROFILE = join(ROOT, 'var/profiles/chrome-matrix');
+// The one dedicated profile, shared with browser-adapters/chrome/launch.sh, so
+// the extension a person loads there once is the one a repaired run meets.
+const CHROME_PROFILE = join(ROOT, 'var/profiles/chrome');
 // Chrome's complete accessibility mode from the first frame, so every
 // capture sees the tree a screen-reader user's Chrome would build.
-const CHROME_FLAGS = ['--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility=complete'];
+const CHROME_FLAGS = ['--profile-directory=Default', '--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility=complete'];
 // The WKWebView development shell, built by the Xcode project.
 const SHELL_APP = join(ROOT, 'var/DerivedData/Build/Products/Debug/A11yHarness.app');
 const SHELL_BUNDLE = 'com.indexzero.madscience.a11y-harness';
@@ -359,6 +361,36 @@ async function runChecks(allRules) {
   return results;
 }
 
+// MARK: extension handshake
+
+// A repaired run in Safari or Chrome needs the fixer extension loaded and
+// allowed on the fixture origin. Loading it is a person's click, so the run
+// checks for it and never assumes it: the extension's content script posts
+// each event to the page's own loopback journal, and a `ready` event there
+// is the handshake. The build it names must be the one on disk.
+async function fixerHandshake() {
+  await resetJournal();
+  await openFresh('/odds-cell.html');
+  await waitForPath('/odds-cell.html');
+  let ready = null;
+  for (let i = 0; i < 24 && !ready; i += 1) {
+    ready = (await journal()).find((entry) => entry.kind === 'fixer' && entry.event?.kind === 'ready') ?? null;
+    if (!ready) await sleep(250);
+  }
+  const expected = JSON.parse(readFileSync(join(ROOT, 'core/dist/bootstrap.json'), 'utf8')).build;
+  const result = {
+    browser, origin: ORIGIN, checkedAt: new Date().toISOString(),
+    present: ready !== null,
+    adapter: ready?.event.adapter ?? null,
+    build: ready?.event.build ?? null,
+    expectedBuild: expected,
+    current: ready !== null && ready.event.build?.coreHash === expected.coreHash && ready.event.build?.rulesHash === expected.rulesHash,
+  };
+  mkdirSync(join(ROOT, `var/matrix/${browser}`), { recursive: true });
+  writeFileSync(join(ROOT, `var/matrix/${browser}/handshake.json`), JSON.stringify(result, null, 2));
+  return result;
+}
+
 // MARK: target guards
 
 // Each guard sets up one way the target can be wrong, asks the probe to act,
@@ -626,6 +658,7 @@ const expanded = channels.flatMap((channel) => (channel === 'keyboard' ? ['keybo
 const seenPages = new Set();
 const rows = [];
 let environment = null;
+let aborted = false;
 try {
   // Warm up: a fresh profile takes a while to show its first page.
   await openFresh('/');
@@ -640,6 +673,19 @@ try {
     if (!arming.ok) throw new Error(`could not bring ${browser} forward: ${arming.error}`);
   }
 
+  if (variant === 'repaired' && browser !== 'shell') {
+    const handshake = await fixerHandshake();
+    if (!handshake.present) {
+      throw new Error(`the fixer extension is not active in ${browser} on ${ORIGIN}: no ready event reached the journal. `
+        + 'Loading it is a deliberate click; the steps are in docs/HUMAN_TODO.md');
+    }
+    if (!handshake.current) {
+      throw new Error(`the fixer extension in ${browser} was built from other inputs than core/dist holds now `
+        + `(it reports core ${String(handshake.build?.coreHash).slice(0, 12)}, expected ${handshake.expectedBuild.coreHash.slice(0, 12)}). `
+        + 'Rebuild it and reload it in the browser; the steps are in docs/HUMAN_TODO.md');
+    }
+    console.log(`handshake: the fixer extension is active in ${browser}, build ${handshake.build.coreHash.slice(0, 12)}`);
+  }
   if (checksOnly) {
     const checks = await runChecks(fixtureRules);
     const capture = join(ROOT, `var/matrix/${browser}/last-capture.json`);
@@ -694,6 +740,11 @@ try {
   mkdirSync(dirname(capture), { recursive: true });
   const seen = probe('observe', [...target(), '--out', capture]);
   if (seen.ok) environment = JSON.parse(readFileSync(capture, 'utf8')).environment;
+} catch (error) {
+  // A run that could not start or finish says why in one line and reports
+  // nothing as passed.
+  console.error(`matrix: ${error?.message ?? error}`);
+  aborted = true;
 } finally {
   if (armed) {
     const pid = browser === 'chrome' ? chromePID : browser === 'shell' ? shellPID : null;
@@ -703,6 +754,7 @@ try {
 }
 // A checks run has written its own report. It says nothing about action
 // parity, so it leaves the trial report and parity.json alone.
+if (aborted) process.exit(3);
 if (checksOnly || guardsOnly) process.exit(process.exitCode ?? 1);
 
 const byFixture = {};
@@ -713,9 +765,13 @@ const parity = Object.entries(byFixture).map(([fixture, list]) => ({
   allEquivalent: list.every((row) => row.pass),
   divergences: list.filter((row) => row.divergence).map((row) => `${row.channel}:${row.divergence}`),
 }));
-// Passed means every trial produced its declared effect, apart from rows
-// that are a recorded engine divergence. Those are listed, never hidden.
-const passed = !captureOnly && rows.length > 0 && rows.every((row) => row.pass || row.divergence) && expanded.length === 4;
+// Every trial produced its declared effect, apart from rows that are a
+// recorded engine divergence. Those are listed, never hidden.
+const allRowsOk = !captureOnly && rows.length > 0 && rows.every((row) => row.pass || row.divergence);
+// A full run covers every fixture through all four channels. Only a full
+// run says anything about parity.
+const fullRun = !onlyFixtures && expanded.length === 4;
+const passed = allRowsOk && fullRun;
 
 const completed = new Date().toISOString();
 const directory = join(ROOT, `var/matrix/${browser}`);
@@ -723,19 +779,20 @@ mkdirSync(directory, { recursive: true });
 const report = {
   browser, bundleID, variant, started, completed, origin: ORIGIN, serverNote,
   chromeFlags: browser === 'chrome' ? CHROME_FLAGS : null,
-  environment, channels: expanded, rows, parity, passed,
+  environment, channels: expanded, rows, parity, passed, allRowsOk, fullRun,
   divergences: rows.filter((row) => row.divergence).map((row) => ({ id: row.divergence, fixture: row.fixture, channel: row.channel, outcome: row.outcome })),
 };
 const kind = captureOnly ? `${variant}-captures` : variant;
 const file = join(directory, `${kind}-${completed.replace(/[:.]/g, '-')}.json`);
 writeFileSync(file, JSON.stringify(report, null, 2));
 writeFileSync(join(directory, `${kind}-latest.json`), JSON.stringify(report, null, 2));
-if (variant !== 'barrier' && !captureOnly) {
+if (variant !== 'barrier' && !captureOnly && fullRun) {
   // The probe requires this file before any input on a live subject in this
-  // browser. It is written only when every channel passed on every fixture.
+  // browser. Only a full run writes it, pass or fail: a run narrowed to some
+  // fixtures or some channels neither grants parity nor takes it away.
   writeFileSync(join(directory, 'parity.json'), JSON.stringify({ bundleID, variant, passed, completedAt: completed, report: file }, null, 2));
 }
 const divergent = rows.filter((row) => row.divergence).length;
 console.log(`\n${browser} ${variant}: ${rows.filter((row) => row.pass).length}/${rows.length} trials produced the declared effect`
   + (divergent ? `, ${divergent} recorded engine divergence(s)` : '') + `. Report: ${file}`);
-process.exit(passed || variant === 'barrier' || (captureOnly && rows.every((row) => row.pass)) ? 0 : 1);
+process.exit(allRowsOk || variant === 'barrier' || (captureOnly && rows.every((row) => row.pass)) ? 0 : 1);

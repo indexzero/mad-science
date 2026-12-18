@@ -241,7 +241,18 @@ node scripts/matrix.mjs --browser safari --variant native
 node scripts/matrix.mjs --browser safari --variant native --channels checks  # names, states, errors, modals, live regions
 node scripts/matrix.mjs --browser safari --channels guards                   # a wrong target is refused, and nothing happens
 ./scripts/verify.sh                                        # everything, from the permitted terminal
+bash scripts/live.sh --list                                # the live steps verify.sh runs last
+bash scripts/live.sh --only chrome-guards,safari-guards    # some of them
 ```
+
+The full `./scripts/verify.sh` ends with `scripts/live.sh`, which drives the
+shell, Safari, and a dedicated Chrome profile on loopback fixture pages, one
+browser per step, and takes the pointer and keyboard for the trials that
+need them. Its steps that go through an extension fail, pointing at
+[`docs/HUMAN_TODO.md`](docs/HUMAN_TODO.md), until a person has loaded the
+extension in that browser. It never contacts a live site: for the live
+subject it checks only that each browser's recorded evidence exists
+(`node scripts/subject-evidence.mjs`).
 
 Raw evidence goes under `var/`, which git ignores because captures hold page
 text. Each browser's files are separate. The durable summaries are
