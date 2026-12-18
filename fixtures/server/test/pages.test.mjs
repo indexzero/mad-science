@@ -34,14 +34,16 @@ function labelsFor(doc, field) {
 }
 
 describe('page inventory', () => {
-  test('the catalog lists the eleven fixtures with the pages each one needs', () => {
-    assert.deepEqual(FIXTURES.map((fixture) => fixture.number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  test('the catalog lists the twelve fixtures with the pages each one needs', () => {
+    assert.deepEqual(FIXTURES.map((fixture) => fixture.number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert.deepEqual(FIXTURES.map((fixture) => fixture.name), [
       'odds-cell', 'remove-icon', 'stake-field', 'stake-error', 'promo-overlay', 'live-odds',
-      'market-disclosure', 'slip-tabs', 'drift', 'unmatched', 'author-correct'
+      'market-disclosure', 'slip-tabs', 'drift', 'unmatched', 'author-correct', 'odds-grid'
     ]);
     for (const fixture of FIXTURES) {
-      const expected = fixture.number <= 8
+      // Fixtures 1 to 8 and 12 have a native reference page beside the
+      // barrier page.
+      const expected = fixture.number <= 8 || fixture.number === 12
         ? [`${fixture.name}.html`, `${fixture.name}.native.html`]
         : [`${fixture.name}.html`];
       assert.deepEqual(fixture.pages, expected, fixture.name);
@@ -138,6 +140,11 @@ describe('every page', () => {
       for (const element of doc.querySelectorAll('[src], [href]')) {
         const target = element.getAttribute('src') ?? element.getAttribute('href');
         if (target === 'data:,') continue;
+        if (target.startsWith('#')) {
+          // A link that stays on the page. It names no file and no host.
+          assert.match(target, /^#[a-z0-9-]+$/, `${file}: ${target} is a plain fragment`);
+          continue;
+        }
         assert.match(target, /^[a-z0-9.-]+\.(css|js)$/, `${file}: ${target} is a plain local file name`);
         assert.ok(existsSync(path.join(PAGES_DIR, target)), `${file}: ${target} exists`);
       }
@@ -231,13 +238,14 @@ describe('shared script', () => {
     assert.deepEqual(delays, [
       ['PROMO_DELAY_MS', 300],
       ['DRIFT_DELAY_MS', 500],
-      ['LIVE_ODDS_INTERVAL_MS', 2000]
+      ['LIVE_ODDS_INTERVAL_MS', 2000],
+      ['ODDS_GRID_UPDATE_MS', 2000]
     ]);
     // Every timer uses one of the named fixed delays.
     const timers = [...source.matchAll(/setTimeout\(([\s\S]*?)\)\s*;/g)].map((match) => match[0]);
     assert.ok(timers.length >= 4);
     for (const call of timers) {
-      assert.match(call, /(PROMO_DELAY_MS|DRIFT_DELAY_MS|LIVE_ODDS_INTERVAL_MS)\)\s*;$/, call);
+      assert.match(call, /(PROMO_DELAY_MS|DRIFT_DELAY_MS|LIVE_ODDS_INTERVAL_MS|ODDS_GRID_UPDATE_MS)\)\s*;$/, call);
     }
   });
 

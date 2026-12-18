@@ -262,6 +262,17 @@ item.
 | 9 | drift | selector whose match count changes after load | nothing applied; `drift` reported |
 | 10 | unmatched | page no rule matches | unchanged |
 | 11 | author-correct | author already supplied semantics | unchanged; `skipped` reported |
+| 12 | odds grid | twelve price toggles named by price alone, in a board with no table structure | adds or removes a selection; repaired by a site script, not a rule |
+
+Fixture 12 reproduces barrier B1 of
+[`subjects/draftkings/BARRIERS.md`](subjects/draftkings/BARRIERS.md) with
+invented teams and its own class names. Its site script,
+`userscripts/127.0.0.1%3a41731%2fodds-grid.html.js`, and the live subject's,
+`userscripts/sportsbook.draftkings.com.js`, differ only in their selectors:
+both call `userscripts/lib/grid-context.js`, which gives each control the
+reading a data table would give it (row header, column header, then the
+control's own visible text) and writes nothing when a group's control count
+is not rows times columns.
 
 ## 11. Live subject: the draftkings.com signed-out bet slip
 

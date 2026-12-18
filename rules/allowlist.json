@@ -1,1 +1,7 @@
-{ "version": 1, "origins": ["http://127.0.0.1:41731"] }
+{
+  "version": 1,
+  "origins": [
+    "http://127.0.0.1:41731",
+    "https://sportsbook.draftkings.com"
+  ]
+}

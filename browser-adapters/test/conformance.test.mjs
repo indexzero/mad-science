@@ -159,6 +159,51 @@ for (const target of TARGET_NAMES) {
         const document = new JSDOM(chrome.html).window.document;
         const before = new JSDOM(baseline.html).window.document;
 
+        // A user script scoped to exactly this page, when no rule is.
+        const scripts = ext.diagnostics.userscripts.filter(
+          (script) => script.scope.origin === LOOPBACK_ORIGIN && script.scope.pathname === `/${page}`,
+        );
+        if (rules.length === 0 && scripts.length > 0) {
+          // Everything after `ready` is attributed to one of those scripts.
+          assert.equal(events[0].kind, 'ready');
+          assert.ok(events.length > 1, 'the user script reported something');
+          for (const event of events.slice(1)) {
+            assert.ok(scripts.some((script) => script.id === event.scriptId), `${event.kind} names a script scoped to this page`);
+            assert.equal(event.ruleId, undefined, 'no rule reported on a page no rule targets');
+          }
+          assert.ok(events.some((event) => event.kind === 'userscript-ran'));
+          // The only difference from the untouched page is `aria-label`, and
+          // each one still contains the text the control shows.
+          const after = [...document.querySelectorAll('*')];
+          const original = [...before.querySelectorAll('*')];
+          assert.equal(after.length, original.length, 'no element was added or removed');
+          let labelled = 0;
+          after.forEach((element, index) => {
+            const was = original[index];
+            assert.equal(element.tagName, was.tagName);
+            const names = new Set([...element.getAttributeNames(), ...was.getAttributeNames()]);
+            for (const name of names) {
+              if (name === 'aria-label' && !was.hasAttribute(name)) {
+                labelled += 1;
+                const label = element.getAttribute(name);
+                // Compared without spaces: two inline elements have none
+                // between them in textContent, and a name puts one there.
+                const squeeze = (text) => text.replace(/\s+/g, '');
+                const shown = squeeze(element.textContent);
+                assert.ok(shown.length > 0 && squeeze(label).includes(shown), `${label} contains the visible text ${shown}`);
+                assert.ok(squeeze(label).length > shown.length, `${label} says more than the price`);
+                continue;
+              }
+              assert.equal(element.getAttribute(name), was.getAttribute(name), `${element.tagName} ${name} is unchanged`);
+            }
+          });
+          assert.ok(labelled > 0, 'the user script named at least one control');
+          const labels = after.filter((element, index) => element.hasAttribute('aria-label') && !original[index].hasAttribute('aria-label'))
+            .map((element) => element.getAttribute('aria-label'));
+          assert.equal(new Set(labels).size, labels.length, 'every name it wrote is distinct');
+          return;
+        }
+
         if (rules.length === 0) {
           assert.deepEqual(events.map((event) => event.kind), ['ready'], 'a page no rule targets reports ready and nothing else');
           assert.equal(chrome.html, baseline.html, 'a page no rule targets is left byte-identical');

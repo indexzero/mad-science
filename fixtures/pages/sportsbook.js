@@ -17,6 +17,7 @@
   const PROMO_DELAY_MS = 300;
   const DRIFT_DELAY_MS = 500;
   const LIVE_ODDS_INTERVAL_MS = 2000;
+  const ODDS_GRID_UPDATE_MS = 2000;
   const LIVE_ODDS_CHANGES = [
     { index: 0, name: 'Home win', price: '2.15' },
     { index: 1, name: 'Draw', price: '3.30' },
@@ -256,6 +257,30 @@
     });
   }
 
+  // Fixture 12: a board of price toggles. Each one adds its selection to the
+  // slip or takes it back, and one price changes once after a fixed delay.
+  function initOddsGrid() {
+    const toggles = Array.from(document.querySelectorAll('.price-toggle'));
+    let count = 0;
+    toggles.forEach((toggle) => {
+      toggle.addEventListener('click', () => {
+        const pressed = toggle.getAttribute('aria-pressed') === 'true';
+        act(pressed ? '/api/slip/remove' : '/api/slip/add', { selection: toggle.id }, () => {
+          toggle.setAttribute('aria-pressed', pressed ? 'false' : 'true');
+          count += pressed ? -1 : 1;
+          byId('slip-count').textContent = String(count);
+          setStatus(pressed ? 'Removed a selection from the slip' : 'Added a selection to the slip');
+        });
+      });
+    });
+    const updateOnePrice = () => {
+      const cell = byId('cell-2');
+      const odds = cell && cell.querySelector('.odds');
+      if (odds) odds.textContent = '2.45';
+    };
+    setTimeout(updateOnePrice, ODDS_GRID_UPDATE_MS);
+  }
+
   const fixtures = {
     'odds-cell': () => wireAddSelection(hook('odds-home')),
     'remove-icon': initRemoveIcon,
@@ -274,7 +299,8 @@
       const control = hook('odds-home');
       wireAddSelection(control);
       wireAuthorKeyboard(control);
-    }
+    },
+    'odds-grid': initOddsGrid
   };
 
   const name = document.body.dataset.fixture;

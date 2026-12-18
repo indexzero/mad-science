@@ -50,8 +50,17 @@ before(async () => {
 });
 
 describe('allowlist', () => {
-  test('names exactly the fixture origin', () => {
-    assert.deepEqual(allowlist, { version: 1, origins: [`http://127.0.0.1:${DEFAULT_PORT}`] });
+  test('names exactly the fixture origin and the one live subject origin', () => {
+    // Two exact origins and nothing else: no wildcard, no path, no second
+    // loopback port. A new entry is a deliberate edit here too.
+    assert.deepEqual(allowlist, {
+      version: 1,
+      origins: [`http://127.0.0.1:${DEFAULT_PORT}`, 'https://sportsbook.draftkings.com']
+    });
+    for (const origin of allowlist.origins) {
+      assert.equal(new URL(origin).origin, origin, `${origin} is an exact origin`);
+      assert.ok(!origin.includes('*'), `${origin} has no wildcard`);
+    }
   });
 });
 
@@ -158,8 +167,11 @@ describe('rule file', () => {
     const fromCatalog = FIXTURES.flatMap((fixture) => fixture.rules);
     assert.deepEqual(rules.map((rule) => rule.id), fromCatalog, 'rule ids match the catalog, in order');
     for (const fixture of FIXTURES) {
-      if (fixture.name === 'unmatched') {
-        assert.deepEqual(fixture.rules, []);
+      // Fixture 10 is in no rule's scope. Fixture 12 is repaired by a site
+      // script, not by a rule.
+      if (fixture.outcome === 'unmatched' || fixture.outcome === 'userscript') {
+        assert.deepEqual(fixture.rules, [], fixture.name);
+        assert.ok(['unmatched', 'odds-grid'].includes(fixture.name), fixture.name);
         continue;
       }
       assert.ok(fixture.rules.length >= 1, `${fixture.name} has a rule`);

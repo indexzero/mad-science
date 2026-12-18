@@ -12,6 +12,7 @@ export const BRAND = 'Quillmarsh Play Sportsbook';
 //   drift     - the selector count changes after load; nothing stays applied
 //   skipped   - the author already supplied the semantics; nothing is applied
 //   unmatched - no rule is in scope; the page is left untouched
+//   userscript - no rule is in scope; a site script repairs the page
 export const FIXTURES = Object.freeze([
   {
     number: 1,
@@ -144,6 +145,18 @@ export const FIXTURES = Object.freeze([
     rules: ['fixture-author-correct'],
     outcome: 'skipped',
     wcag: ['4.1.2 Name, Role, Value']
+  },
+  {
+    number: 12,
+    name: 'odds-grid',
+    title: 'Odds grid',
+    barrier: 'Twelve price controls are named by price alone, in a board with no table structure, so nothing says which side or which market a price belongs to.',
+    effect: 'POST /api/slip/add or /api/slip/remove; the pressed state of the control and #slip-count change.',
+    pages: ['odds-grid.html', 'odds-grid.native.html'],
+    hooks: ['cell-0', 'cell-1', 'cell-2', 'cell-3', 'cell-4', 'cell-5', 'cell-6', 'cell-7', 'cell-8', 'cell-9', 'cell-10', 'cell-11'],
+    rules: [],
+    outcome: 'userscript',
+    wcag: ['1.3.1 Info and Relationships', '2.4.6 Headings and Labels', '4.1.2 Name, Role, Value', '2.5.3 Label in Name']
   }
 ]);
 

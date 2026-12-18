@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Odds grid | Quillmarsh Play Sportsbook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="sportsbook.css">
+  <script src="sportsbook.js" defer></script>
+</head>
+<body data-fixture="odds-grid" data-variant="barrier">
+  <header class="site-header">
+    <p class="brand"><svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="28" height="28"><path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15Z"/><path d="M5 19l8-8"/></svg>Quillmarsh Play Sportsbook</p>
+    <p class="play-note">Play money only. Play chips have no cash value and nothing here is a real wager.</p>
+  </header>
+  <main>
+    <h1>Today's matches</h1>
+    <section class="card">
+      <h2 id="league-title">Lantern League</h2>
+      <!-- Barrier: each price control is named by its price alone. The side and the market it belongs
+           to are visible only by position, and the board has no table structure to carry them. -->
+      <div class="board" id="board">
+        <div class="board-head"><span class="board-when">Today</span><span class="board-col">Line</span><span class="board-col">Total</span><span class="board-col">Win</span></div>
+        <a class="board-link" href="#side-0-a"><svg class="crest" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="20" height="20"><path d="M12 3 20 7v6c0 4-3 7-8 8-5-1-8-4-8-8V7Z"/></svg><span class="side-name">Marrow Bay Otters</span><span class="rank">0</span></a>
+        <span class="board-at">at</span>
+        <a class="board-link" href="#side-0-b"><svg class="crest" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="20" height="20"><path d="M12 3 20 7v6c0 4-3 7-8 8-5-1-8-4-8-8V7Z"/></svg><span class="rank">3</span><span class="side-name">Tindle Vale Herons</span></a>
+        <button type="button" class="price-toggle" id="cell-0" data-testid="cell-0" aria-pressed="false"><span class="pts">+3.5</span><span class="odds">1.91</span></button>
+        <button type="button" class="price-toggle" id="cell-1" data-testid="cell-1" aria-pressed="false"><span class="pts">O 42.5</span><span class="odds">1.90</span></button>
+        <button type="button" class="price-toggle" id="cell-2" data-testid="cell-2" aria-pressed="false"><span class="odds">2.40</span></button>
+        <button type="button" class="price-toggle" id="cell-3" data-testid="cell-3" aria-pressed="false"><span class="pts">-3.5</span><span class="odds">1.91</span></button>
+        <button type="button" class="price-toggle" id="cell-4" data-testid="cell-4" aria-pressed="false"><span class="pts">U 42.5</span><span class="odds">1.92</span></button>
+        <button type="button" class="price-toggle" id="cell-5" data-testid="cell-5" aria-pressed="false"><span class="odds">1.61</span></button>
+        <a class="board-link" href="#match-0">Open match page</a>
+        <div class="board-head"><span class="board-when">Today</span><span class="board-col">Line</span><span class="board-col">Total</span><span class="board-col">Win</span></div>
+        <a class="board-link" href="#side-1-a"><svg class="crest" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="20" height="20"><path d="M12 3 20 7v6c0 4-3 7-8 8-5-1-8-4-8-8V7Z"/></svg><span class="side-name">Fenwick Stoats</span></a>
+        <span class="board-at">at</span>
+        <a class="board-link" href="#side-1-b"><svg class="crest" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="20" height="20"><path d="M12 3 20 7v6c0 4-3 7-8 8-5-1-8-4-8-8V7Z"/></svg><span class="side-name">Harrow Kestrels</span></a>
+        <button type="button" class="price-toggle" id="cell-6" data-testid="cell-6" aria-pressed="false"><span class="pts">+1.5</span><span class="odds">1.83</span></button>
+        <button type="button" class="price-toggle" id="cell-7" data-testid="cell-7" aria-pressed="false"><span class="pts">O 5.5</span><span class="odds">1.95</span></button>
+        <button type="button" class="price-toggle" id="cell-8" data-testid="cell-8" aria-pressed="false"><span class="odds">2.60</span></button>
+        <button type="button" class="price-toggle" id="cell-9" data-testid="cell-9" aria-pressed="false"><span class="pts">-1.5</span><span class="odds">2.05</span></button>
+        <button type="button" class="price-toggle" id="cell-10" data-testid="cell-10" aria-pressed="false"><span class="pts">U 5.5</span><span class="odds">1.87</span></button>
+        <button type="button" class="price-toggle" id="cell-11" data-testid="cell-11" aria-pressed="false"><span class="odds">1.52</span></button>
+        <a class="board-link" href="#match-1">Open match page</a>
+      </div>
+    </section>
+    <section class="card">
+      <h2 id="slip-heading">Play slip</h2>
+      <p>Selections in slip: <strong id="slip-count">0</strong></p>
+    </section>
+    <p id="status" class="status" role="status">No action yet</p>
+  </main>
+  <footer class="site-footer">
+    <p>Quillmarsh is an invented sportsbook for accessibility testing. Its teams, odds, and offers are made up.</p>
+  </footer>
+</body>
+</html>
