@@ -81,6 +81,9 @@ struct NodeSelector {
 struct ProbeState: Codable {
     var actionsTaken = 0
     var lastActionAt: Double?
+    /// The application that was in front before `arm`, so `disarm` can give
+    /// focus back to it.
+    var previousFrontmostPID: Int32?
 
     static func directory(_ arguments: Arguments) -> URL {
         if let path = arguments.string("--state-dir") { return URL(fileURLWithPath: path, isDirectory: true) }
@@ -168,8 +171,8 @@ struct ProbeSession {
 
         let wantedWindow = arguments.int("--window")
         var candidates: [WindowFacts] = []
-        // Chromium builds its tree shortly after the first request.
-        let deadline = Date().addingTimeInterval(5)
+        // Chromium builds its tree some seconds after the first request.
+        let deadline = Date().addingTimeInterval(request != nil || !AXBridge.lastAccessibilityRequestCodes.isEmpty ? 12 : 5)
         repeat {
             candidates = AXBridge.windows(of: app).map { AXBridge.facts(for: $0) }.filter { facts in
                 guard let origin = facts.origin, origins.contains(origin) else { return false }
@@ -201,11 +204,14 @@ struct ProbeSession {
         let match = AXBridge.windows(of: app).first { AXBridge.windowID($0) == pin.windowID }
         let url = match.flatMap { AXBridge.findWebArea(in: $0) }
             .flatMap { AXBridge.urlString(AXBridge.copy($0, "AXURL")) }
-        let systemUI = frontmost?.bundleIdentifier.map { Self.systemUIAgents.contains($0) } ?? false
+        let frontmostPID = AXBridge.frontmostPID()
+        let frontmostBundle = frontmostPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+            ?? frontmost?.bundleIdentifier
+        let systemUI = frontmostBundle.map { Self.systemUIAgents.contains($0) } ?? false
         return TargetObservation(
             pinnedProcessAlive: process != nil && process?.isTerminated == false,
             pinnedProcessBundleID: process?.bundleIdentifier,
-            frontmostPID: frontmost?.processIdentifier,
+            frontmostPID: frontmostPID,
             pinnedWindowPresent: match != nil,
             pinnedWindowIsFocused: AXBridge.focusedWindowID(app: app) == pin.windowID,
             webAreaURL: url,
@@ -276,6 +282,7 @@ enum ProbeCLI {
         case "locate": return try locate(arguments)
         case "focused": return try focused(arguments)
         case "arm": return try arm(arguments)
+        case "disarm": return try disarm(arguments)
         case "press": return try press(arguments)
         case "click": return try click(arguments)
         case "tab-to": return try tabTo(arguments)
@@ -284,7 +291,7 @@ enum ProbeCLI {
         default:
             throw ProbeError.usage(
                 "unknown command \(arguments.command); expected browsers, targets, observe, locate, "
-                    + "focused, arm, press, click, tab-to, key, or type")
+                    + "focused, arm, disarm, press, click, tab-to, key, or type")
         }
     }
 
@@ -308,19 +315,32 @@ enum ProbeCLI {
             throw ProbeError.notPermitted("Accessibility is not granted to this process context")
         }
         let bundleID = try arguments.require("--bundle")
+        // With --pid only that instance is examined, so a dedicated test
+        // instance can be inspected without reading a person's own windows.
+        let wantedPID = arguments.int("--pid")
         var instances: [[String: Any]] = []
         for process in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         where !process.isTerminated {
+            if let wantedPID, Int(process.processIdentifier) != wantedPID { continue }
             let app = AXBridge.applicationElement(pid: process.processIdentifier, bundleID: bundleID)
-            AXBridge.requestWebAccessibility(app: app, bundleID: bundleID)
+            let request = AXBridge.requestWebAccessibility(app: app, bundleID: bundleID)
             let windows = AXBridge.windows(of: app).map { window -> [String: Any] in
                 let facts = AXBridge.facts(for: window)
                 var entry: [String: Any] = ["hasWebArea": facts.webArea != nil]
                 if let id = facts.windowID { entry["windowID"] = Int(id) }
                 if let origin = facts.origin { entry["origin"] = origin }
+                if wantedPID != nil {
+                    // Structure only: role counts, never a name, title, or URL.
+                    entry["roles"] = AXBridge.roleHistogram(window, maxNodes: 600)
+                }
                 return entry
             }
-            instances.append(["pid": Int(process.processIdentifier), "windows": windows])
+            var instance: [String: Any] = ["pid": Int(process.processIdentifier), "windows": windows]
+            if let request { instance["accessibilityRequest"] = request }
+            if !AXBridge.lastAccessibilityRequestCodes.isEmpty {
+                instance["accessibilityRequestCodes"] = AXBridge.lastAccessibilityRequestCodes
+            }
+            instances.append(instance)
         }
         return ["bundleID": bundleID, "instances": instances]
     }
@@ -403,14 +423,49 @@ enum ProbeCLI {
         if let reason = SafeInput.emergencyStop(stateDirectory: directory) {
             throw ProbeError.stopped(reason)
         }
+        var state = ProbeState()
+        let previous = AXBridge.frontmostPID()
+        if previous != session.pin.pid { state.previousFrontmostPID = previous }
         guard AXBridge.bringForward(app: session.app, window: session.window, pid: session.pin.pid) else {
             throw ProbeError.pin(.notFrontmost)
         }
         if let failure = TargetGuard.check(pin: session.pin, observation: session.observation(), forInput: true) {
             throw ProbeError.pin(failure)
         }
-        ProbeState().save(directory, pid: session.pin.pid)
+        state.save(directory, pid: session.pin.pid)
         return ["pin": session.pinJSON, "armed": true]
+    }
+
+    /// Ends an armed run and gives focus back to whatever was in front
+    /// before it. Sends no input.
+    static func disarm(_ arguments: Arguments) throws -> [String: Any] {
+        let bundleID = try arguments.require("--bundle")
+        let directory = ProbeState.directory(arguments)
+        var restored = false
+        var hidden = false
+        var actions = 0
+        for process in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) {
+            if let wanted = arguments.int("--pid"), Int(process.processIdentifier) != wanted { continue }
+            var state = ProbeState.load(directory, pid: process.processIdentifier)
+            actions += state.actionsTaken
+            if let previous = state.previousFrontmostPID,
+               let app = NSRunningApplication(processIdentifier: previous), !app.isTerminated
+            {
+                let element = AXUIElementCreateApplication(previous)
+                AXUIElementSetAttributeValue(element, "AXFrontmost" as CFString, kCFBooleanTrue)
+                restored = true
+            }
+            state.previousFrontmostPID = nil
+            state.save(directory, pid: process.processIdentifier)
+            if !restored, arguments.int("--pid") != nil, AXBridge.frontmostPID() == process.processIdentifier {
+                // Nothing recorded to return to: step out of the way so the
+                // system gives focus to whatever was underneath.
+                AXBridge.hide(app: AXUIElementCreateApplication(process.processIdentifier))
+                hidden = true
+            }
+        }
+        if hidden { return ["disarmed": true, "focusRestored": false, "hidden": true, "actionsTaken": actions] }
+        return ["disarmed": true, "focusRestored": restored, "actionsTaken": actions]
     }
 
     // MARK: Action commands
@@ -482,11 +537,18 @@ enum ProbeCLI {
 
         var stops: [[String: Any]] = []
         var reached = false
+        var leftDocument = false
         for _ in 0..<limit {
             try lastMomentGuard(session, arguments)
             try SafeInput.key(.tab, modifiers: modifiers)
             Thread.sleep(forTimeInterval: 0.15)
             guard let element = AXBridge.focusedElement(app: session.app) else { continue }
+            // Focus that has moved into browser chrome has left the page.
+            // Stop there: the element is not reachable from the document.
+            guard AXBridge.isInside(element, webArea: session.webArea) else {
+                leftDocument = true
+                break
+            }
             let node = AXBridge.snapshot(element)
             var stop: [String: Any] = ["role": node.role]
             if let id = node.domIdentifier { stop["domID"] = id }
@@ -498,7 +560,8 @@ enum ProbeCLI {
         }
         return [
             "pin": session.pinJSON, "reached": reached, "tabs": stops.count,
-            "stops": stops, "optionTab": arguments.has("--option-tab"),
+            "stops": stops, "leftDocument": leftDocument,
+            "optionTab": arguments.has("--option-tab"),
         ]
     }
 

@@ -75,6 +75,7 @@ struct A11yProbeMain {
 
             Input (pinned target only; checked against the action policy first):
               arm      --bundle <id> --origin <origin> [--no-wait]
+              disarm   --bundle <id> [--pid N]      (gives focus back; sends nothing)
               press    <target> <element> --action-class <class>
               click    <target> <element> --action-class <class>
               tab-to   <target> <element> [--max N] [--option-tab]

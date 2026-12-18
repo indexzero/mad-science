@@ -139,16 +139,26 @@ enum AXBridge {
     /// Chromium builds its web accessibility tree only once an assistive
     /// client asks for it. This is the same request VoiceOver makes. Returns
     /// the name of the attribute that was accepted, if any.
+    ///
+    /// The set call can report an error and still take effect, so the caller
+    /// judges the request by whether a web area then appears, and the raw
+    /// result codes are kept for the record.
     @discardableResult
     static func requestWebAccessibility(app: AXUIElement, bundleID: String) -> String? {
         guard chromiumBundlePrefixes.contains(where: { bundleID.hasPrefix($0) }) else { return nil }
+        var accepted: String?
+        var codes: [String: Int] = [:]
         for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
-            if AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success {
-                return name
-            }
+            let error = AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue)
+            codes[name] = Int(error.rawValue)
+            if error == .success, accepted == nil { accepted = name }
         }
-        return nil
+        lastAccessibilityRequestCodes = codes
+        return accepted
     }
+
+    /// Raw `AXError` codes from the most recent request, by attribute name.
+    static var lastAccessibilityRequestCodes: [String: Int] = [:]
 
     static func windows(of app: AXUIElement) -> [AXUIElement] {
         elements(copy(app, "AXWindows"))
@@ -170,6 +180,20 @@ enum AXBridge {
             queue.append(contentsOf: children(element))
         }
         return nil
+    }
+
+    /// Counts roles breadth-first. Reads no name, title, value, or URL.
+    static func roleHistogram(_ root: AXUIElement, maxNodes: Int) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        var queue: [AXUIElement] = [root]
+        var index = 0
+        while index < queue.count, index < maxNodes {
+            let element = queue[index]
+            index += 1
+            counts[string(element, "AXRole") ?? "AXUnknown", default: 0] += 1
+            queue.append(contentsOf: children(element))
+        }
+        return counts
     }
 
     static func facts(for window: AXUIElement) -> WindowFacts {
@@ -308,6 +332,39 @@ enum AXBridge {
         return windowID(value as! AXUIElement)
     }
 
+    /// The process that holds keyboard focus right now, asked of the system
+    /// accessibility element so the answer is fresh on every call. A value
+    /// cached by AppKit is not good enough for a guard that runs between
+    /// keystrokes.
+    static func frontmostPID() -> pid_t? {
+        let systemWide = AXUIElementCreateSystemWide()
+        if let value = copy(systemWide, "AXFocusedApplication"),
+           CFGetTypeID(value) == AXUIElementGetTypeID(),
+           let pid = pid(of: value as! AXUIElement)
+        {
+            return pid
+        }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    /// True when `element` is the web area or sits inside it.
+    static func isInside(_ element: AXUIElement, webArea: AXUIElement) -> Bool {
+        var current: AXUIElement? = element
+        for _ in 0..<80 {
+            guard let node = current else { return false }
+            if CFEqual(node, webArea) { return true }
+            guard let parent = copy(node, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                return false
+            }
+            current = (parent as! AXUIElement)
+        }
+        return false
+    }
+
+    static func hide(app: AXUIElement) {
+        AXUIElementSetAttributeValue(app, "AXHidden" as CFString, kCFBooleanTrue)
+    }
+
     static func pid(of element: AXUIElement) -> pid_t? {
         var pid: pid_t = 0
         return AXUIElementGetPid(element, &pid) == .success ? pid : nil
@@ -343,11 +400,11 @@ enum AXBridge {
         AXUIElementSetAttributeValue(window, "AXMain" as CFString, kCFBooleanTrue)
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return true }
+            if frontmostPID() == pid { return true }
             Thread.sleep(forTimeInterval: 0.1)
         }
         NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         Thread.sleep(forTimeInterval: 0.5)
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        return frontmostPID() == pid
     }
 }
