@@ -75,6 +75,27 @@ stateless disclosure are operable; their barrier is a missing name and a
 missing state, which a keyboard user can press but a VoiceOver user cannot
 identify.
 
+### Deliberately broken pages, Safari
+
+The same pages in Safari 27.2 fail differently. WebKit does not make a
+clickable `div` a node at all, so through the accessibility tree there is no
+element to press, click, or focus (`docs/divergences.md`, D10).
+
+| Fixture | `AXPress` | Pointer | Space | Return |
+|---|---|---|---|---|
+| odds cell (`div`) | no element | no element | no element | no element |
+| promo close (`div`, icon only) | no element | no element | no element | no element |
+| slip tabs (`div`s) | no element | no element | no element | no element |
+| remove icon (unnamed `button`) | works | works | works | works |
+| market disclosure (`button`, no state) | works | works | works | works |
+| author-correct | works | works | works | works |
+
+16 of 32 trials produced the declared effect, counting the four odds-grid
+trials below (`var/matrix/safari/barrier-latest.json`). "No element" means
+the probe found nothing with that identity in Safari's tree. The odds cell
+and the tabs still show their text, as loose pressable text; the icon-only
+close control shows nothing (`var/matrix/safari/captures/barrier/`).
+
 ### The odds grid, broken page, both browsers
 
 Fixture 12 is the barrier measured on the live sportsbook, rebuilt with
