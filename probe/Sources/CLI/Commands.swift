@@ -303,6 +303,7 @@ enum ProbeCLI {
     static func dispatch(_ arguments: Arguments) throws -> [String: Any] {
         switch arguments.command {
         case "browsers": return browsers()
+        case "diff": return try diff(arguments)
         case "targets": return try targets(arguments)
         case "observe": return try observe(arguments)
         case "locate": return try locate(arguments)
@@ -317,11 +318,53 @@ enum ProbeCLI {
         default:
             throw ProbeError.usage(
                 "unknown command \(arguments.command); expected browsers, targets, observe, locate, "
-                    + "focused, arm, disarm, press, click, tab-to, key, or type")
+                    + "focused, diff, arm, disarm, press, click, tab-to, key, or type")
         }
     }
 
     // MARK: Read-only commands
+
+    /// Compares two saved captures through the narrow projection. It reads
+    /// files only and touches no application. Every difference is listed;
+    /// nothing is ignored or merged, and each side keeps its own label.
+    static func diff(_ arguments: Arguments) throws -> [String: Any] {
+        func load(_ flag: String) throws -> (label: String, tree: AXNode) {
+            let path = try arguments.require(flag)
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let treeObject = document["tree"],
+                  let treeData = try? JSONSerialization.data(withJSONObject: treeObject),
+                  let tree = try? JSONDecoder().decode(AXNode.self, from: treeData)
+            else { throw ProbeError.failed("\(path) is not a capture written by observe") }
+            let browser = ((document["environment"] as? [String: Any])?["browser"] as? [String: Any])
+            let label = [browser?["bundleID"] as? String, browser?["version"] as? String]
+                .compactMap { $0 }.joined(separator: " ")
+            return (label.isEmpty ? path : label, tree)
+        }
+        let left = try load("--left")
+        let right = try load("--right")
+        let comparison = SemanticProjection.compare(left.tree, right.tree)
+        var byField: [String: Int] = [:]
+        for difference in comparison.differences { byField[difference.field, default: 0] += 1 }
+        let limit = max(0, min(arguments.int("--limit") ?? 200, 5000))
+        let listed = comparison.differences.prefix(limit).map { difference -> [String: Any] in
+            ["node": difference.node, "field": difference.field, "left": difference.left, "right": difference.right]
+        }
+        return [
+            "projectionVersion": comparison.version,
+            "left": left.label, "right": right.label,
+            "leftNodes": comparison.leftNodes, "rightNodes": comparison.rightNodes,
+            "leftGenericGroupsFolded": comparison.leftGenericGroups,
+            "rightGenericGroupsFolded": comparison.rightGenericGroups,
+            "equivalent": comparison.equivalent,
+            "differenceCount": comparison.differences.count,
+            "byField": byField,
+            "differences": Array(listed),
+            "onlyLeft": comparison.onlyLeft,
+            "onlyRight": comparison.onlyRight,
+            "truncatedList": comparison.differences.count > limit,
+        ]
+    }
 
     static func browsers() -> [String: Any] {
         let installed = BrowserInventory.installed().map { browser -> [String: Any] in
@@ -402,7 +445,7 @@ enum ProbeCLI {
             "seconds": (stats.seconds * 1000).rounded() / 1000,
             "condition": describe(condition),
             "signedOut": signedOut.rawValue,
-            "projectionVersion": ProjectedNode.version,
+            "projectionVersion": SemanticProjection.version,
             "interactive": interactive.count,
             "interactiveUnnamed": unnamed,
         ]

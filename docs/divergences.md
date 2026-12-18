@@ -18,6 +18,33 @@ report under `var/`.
 | D4 | clickable element with no role | descendants' actions | static text inside it also offers `AXPress` | only the element itself offers `AXPress` | None found: the press reaches the same handler. | Recorded. |
 | D5 | toggle button (`aria-pressed`) | subrole | `AXToggle` | `AXToggleButton` | None: both expose the pressed state. | Recorded. |
 | D6 | any page | when the tree exists | always | only after an assistive client asks, and reliably only while the window is visible and not covered | A capture or action taken too early, or in a hidden window, sees a reduced tree in Chrome. | The probe asks once, waits for Chrome's complete mode, and keeps the window in front for a run. |
+| D7 | inline emphasis inside a sentence (`strong` with an id) | node boundaries | one `AXStaticText` holding the whole sentence | three nodes: the text before, a node for the `strong`, the text inside it | None for reading: the words are the same. A client that looks an element up by its id finds the `strong` only in Chrome. | Recorded. The matrix falls back to the page's status region where an asserted element has no node of its own. |
+| D8 | `form` with no accessible name | landmark | exposed as a form landmark (`AXLandmarkForm`) | not a landmark | A Safari VoiceOver user meets an extra, unnamed form landmark. | Recorded. Naming the form, or not using one, removes it. |
+
+### How pages are compared
+
+`A11yProbe diff --left <capture> --right <capture>` compares two saved
+captures through projection version 3 and lists every difference. The
+projection removes only geometry, DOM identifiers and classes, URLs, the two
+actions both engines put on every web node, the focused flag (which depends
+on which window was in front), and unnamed generic containers. Engines
+disagree about which block elements become such containers, a screen reader
+announces nothing for one, and the number folded on each side is reported.
+Nodes are lined up by DOM identifier, then by role and name, so one extra
+node does not turn every later node into a difference.
+
+Native fixture pages, Safari against Chrome (`var/matrix/compare/native/`):
+
+| Page | Nodes, Safari / Chrome | Containers folded | Field differences | Only in Safari | Only in Chrome | Explained by |
+|---|---|---|---|---|---|---|
+| odds cell | 19 / 21 | 5 / 7 | 0 | 1 | 3 | D7 |
+| remove icon | 16 / 18 | 4 / 6 | 0 | 1 | 3 | D7 |
+| promo overlay | 8 / 7 | 1 / 3 | 1 | 1 | 0 | D8 |
+| market disclosure | 17 / 16 | 3 / 5 | 3 | 1 | 0 | D1 |
+| slip tabs | 18 / 18 | 3 / 5 | 2 | 0 | 0 | D5 |
+
+Every difference on these five pages is one of the rows above. Nothing is
+left unexplained.
 
 Candidates to check, from published guidance and not yet measured here:
 

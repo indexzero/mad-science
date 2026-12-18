@@ -59,7 +59,9 @@ if (!['chrome', 'safari'].includes(browser)) {
 }
 const variant = args.variant ?? 'native';
 if (!['native', 'barrier', 'repaired'].includes(variant)) throw new Error(`unknown variant ${variant}`);
+// `--channels capture` loads each page and saves its tree, and sends no input.
 const channels = (args.channels ?? 'ax-press,pointer,keyboard').split(',');
+const captureOnly = channels.length === 1 && channels[0] === 'capture';
 const onlyFixtures = args.fixtures ? new Set(args.fixtures.split(',')) : null;
 const bundleID = browser === 'chrome' ? 'com.google.Chrome' : 'com.apple.Safari';
 const PORT = args.port ? Number(args.port) : variant === 'repaired' ? RULE_PORT : PRIVATE_PORT;
@@ -298,6 +300,13 @@ async function trial(rule, channel) {
   await openFresh(pagePath(rule));
   if (!(await waitForPath(pagePath(rule)))) return { ...row, pass: false, outcome: 'page-did-not-load' };
   const ready = await waitForElement(domID);
+  if (ready.ok && channel === 'capture') {
+    await sleep(600);
+    const file = join(ROOT, `var/matrix/${browser}/captures/${variant}/${pagePath(rule).slice(1).replace(/\.html$/, '')}.json`);
+    mkdirSync(dirname(file), { recursive: true });
+    const seen = probe('observe', [...target(), '--out', file]);
+    return { ...row, pass: seen.ok === true, outcome: seen.ok ? 'captured' : 'capture-failed', capture: file, nodes: seen.nodes };
+  }
   if (!ready.ok) {
     const seen = probe('targets', ['--bundle', bundleID, '--pid', String(browser === 'chrome' ? chromePID : 0)]);
     console.log(`     not exposed: pid ${chromePID}; main pids now: ${chromeMainPIDs().join(',')}; instance: ${JSON.stringify(seen.instances ?? seen.error)}`);
@@ -362,6 +371,7 @@ const rules = JSON.parse(readFileSync(join(ROOT, 'rules/fixtures.rules.json'), '
   .filter((rule) => variant !== 'native' || existsSync(join(ROOT, 'fixtures/pages', pagePath(rule).slice(1))));
 
 const expanded = channels.flatMap((channel) => (channel === 'keyboard' ? ['keyboard-space', 'keyboard-return'] : [channel]));
+const seenPages = new Set();
 const rows = [];
 let environment = null;
 try {
@@ -370,11 +380,18 @@ try {
   if (!(await waitForPath('/', 45_000))) throw new Error(`${browser} did not show the fixture index`);
   // Keep the window in front for the whole run. Measured: Chrome does not
   // reliably attach a new tab's tree, or finish rendering, in a window that
-  // is hidden or covered. disarm gives focus back at the end.
-  const arming = ensureArmed();
-  if (!arming.ok) throw new Error(`could not bring ${browser} forward: ${arming.error}`);
+  // is hidden or covered. disarm gives focus back at the end. Safari builds
+  // its tree in the background, so a capture-only run there takes no focus.
+  if (!(captureOnly && browser === 'safari')) {
+    const arming = ensureArmed();
+    if (!arming.ok) throw new Error(`could not bring ${browser} forward: ${arming.error}`);
+  }
 
   for (const rule of rules) {
+    if (captureOnly) {
+      if (seenPages.has(pagePath(rule))) continue;
+      seenPages.add(pagePath(rule));
+    }
     for (const channel of expanded) {
       const row = await trial(rule, channel);
       const known = KNOWN_DIVERGENCES.find((d) => d.browser === browser && d.variant === variant
@@ -405,7 +422,7 @@ const parity = Object.entries(byFixture).map(([fixture, list]) => ({
 }));
 // Passed means every trial produced its declared effect, apart from rows
 // that are a recorded engine divergence. Those are listed, never hidden.
-const passed = rows.length > 0 && rows.every((row) => row.pass || row.divergence) && expanded.length === 4;
+const passed = !captureOnly && rows.length > 0 && rows.every((row) => row.pass || row.divergence) && expanded.length === 4;
 
 const completed = new Date().toISOString();
 const directory = join(ROOT, `var/matrix/${browser}`);
@@ -416,10 +433,11 @@ const report = {
   environment, channels: expanded, rows, parity, passed,
   divergences: rows.filter((row) => row.divergence).map((row) => ({ id: row.divergence, fixture: row.fixture, channel: row.channel, outcome: row.outcome })),
 };
-const file = join(directory, `${variant}-${completed.replace(/[:.]/g, '-')}.json`);
+const kind = captureOnly ? `${variant}-captures` : variant;
+const file = join(directory, `${kind}-${completed.replace(/[:.]/g, '-')}.json`);
 writeFileSync(file, JSON.stringify(report, null, 2));
-writeFileSync(join(directory, `${variant}-latest.json`), JSON.stringify(report, null, 2));
-if (variant !== 'barrier') {
+writeFileSync(join(directory, `${kind}-latest.json`), JSON.stringify(report, null, 2));
+if (variant !== 'barrier' && !captureOnly) {
   // The probe requires this file before any input on a live subject in this
   // browser. It is written only when every channel passed on every fixture.
   writeFileSync(join(directory, 'parity.json'), JSON.stringify({ bundleID, variant, passed, completedAt: completed, report: file }, null, 2));
@@ -427,4 +445,4 @@ if (variant !== 'barrier') {
 const divergent = rows.filter((row) => row.divergence).length;
 console.log(`\n${browser} ${variant}: ${rows.filter((row) => row.pass).length}/${rows.length} trials produced the declared effect`
   + (divergent ? `, ${divergent} recorded engine divergence(s)` : '') + `. Report: ${file}`);
-process.exit(passed || variant === 'barrier' ? 0 : 1);
+process.exit(passed || variant === 'barrier' || (captureOnly && rows.every((row) => row.pass)) ? 0 : 1);

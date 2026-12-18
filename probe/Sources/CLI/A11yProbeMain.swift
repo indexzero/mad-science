@@ -73,6 +73,7 @@ struct A11yProbeMain {
               locate   --bundle <id> --origin <origin>
                        (--dom-id <id> | --role <r> --name <n> | --dom-class <c> --index N)
               focused  --bundle <id> --origin <origin>
+              diff     --left <capture.json> --right <capture.json> [--limit N]
 
             Input (pinned target only; checked against the action policy first):
               arm      --bundle <id> --origin <origin> [--no-wait]
