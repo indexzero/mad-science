@@ -63,4 +63,31 @@ Nothing enforces the entrance criteria except me, yet.
 
 The line between a toy and larger work is a human judgement, for now
 
+## a11y-harness permissions
+
+From the `a11y-harness` worktree, check all runtime permissions without opening
+dialogs or changing system state:
+
+```sh
+./scripts/permissions.sh --verify
+```
+
+To request missing permissions interactively, one at a time, and then verify
+the result:
+
+```sh
+./scripts/permissions.sh --grant
+```
+
+Run both commands from the same terminal application and process context that
+will run the harness. macOS assigns consent to that responsible process. The
+grant command never edits the TCC database and does not use `tccutil`; the user
+still approves each macOS consent request.
+
+Verification reuses an up-to-date cached probe. If a build is needed, the
+script announces it and limits it to 180 seconds. Individual permission and
+Safari checks have a 10-second deadline, so verification never waits
+indefinitely. These defaults can be changed with
+`PERMISSIONS_BUILD_TIMEOUT_SECONDS` and `PERMISSIONS_PROBE_TIMEOUT_SECONDS`.
+
 The frontmatter keys for importance are not yet specified and will be replaced by a manifest file over time as the schema presents itself through necessity

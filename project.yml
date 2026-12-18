@@ -1,0 +1,109 @@
+name: A11yHarness
+
+options:
+  bundleIdPrefix: com.indexzero.madscience
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  minimumXcodeGenVersion: "2.38.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    VERSIONING_SYSTEM: apple-generic
+
+packages:
+  AXorcist:
+    url: https://github.com/openclaw/AXorcist.git
+    revision: 6322e77a934e42f95ec912a32bdc9af014b5524e
+  Peekaboo:
+    url: https://github.com/openclaw/Peekaboo.git
+    revision: 260fc35320d6c350af503338b944d68311e2bebb
+
+targets:
+  A11yHarness:
+    type: application
+    platform: macOS
+    sources:
+      - path: app/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-harness
+        PRODUCT_NAME: A11yHarness
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: YES
+    entitlements:
+      path: app/A11yHarness.entitlements
+    info:
+      path: A11yHarness-Info.plist
+      properties:
+        CFBundleName: A11y Harness
+        CFBundleDisplayName: A11y Harness
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleInfoDictionaryVersion: "6.0"
+        CFBundlePackageType: $(PRODUCT_BUNDLE_PACKAGE_TYPE)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSHighResolutionCapable: true
+        NSPrincipalClass: NSApplication
+        ITSAppUsesNonExemptEncryption: false
+
+  A11yProbe:
+    type: tool
+    platform: macOS
+    sources:
+      - path: probe/Sources
+    dependencies:
+      - package: AXorcist
+        product: AXorcist
+      - package: Peekaboo
+        product: PeekabooAutomationKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-probe
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: YES
+
+  A11yHarnessTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: app/Tests
+    dependencies:
+      - target: A11yHarness
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-harness.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  A11yProbeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: probe/Tests
+    dependencies:
+      - target: A11yProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.indexzero.madscience.a11y-probe.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  A11yHarness:
+    build:
+      targets:
+        A11yHarness: all
+    test:
+      gatherCoverageData: true
+      targets:
+        - A11yHarnessTests
+        - A11yProbeTests
+    run:
+      config: Debug
+    archive:
+      config: Release

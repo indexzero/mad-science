@@ -1,3 +1,26 @@
 node_modules/
 .DS_Store
 .vite/
+
+# XcodeGen output and Xcode build products.
+*.xcodeproj/
+A11yHarness-Info.plist
+DerivedData/
+build/
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+.swiftpm/
+
+# Local harness evidence can contain sessions and screenshots.
+var/
+*.jsonl
+*.png
+
+# Generated JavaScript and dependency state.
+core/dist/
+core/node_modules/
+
+# Ruby / Bundler.
+vendor/bundle/
+.bundle/
