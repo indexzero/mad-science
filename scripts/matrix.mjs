@@ -43,6 +43,11 @@ const KNOWN_DIVERGENCES = [
     id: 'D1', browser: 'safari', variant: 'native', fixture: 'fixture-market-disclosure',
     channel: 'ax-press', outcome: 'no-ax-press-action',
   },
+  // The development shell is WebKit too and shows the same thing.
+  {
+    id: 'D1', browser: 'shell', variant: 'native', fixture: 'fixture-market-disclosure',
+    channel: 'ax-press', outcome: 'no-ax-press-action',
+  },
 ];
 
 function parseArgs(argv) {
