@@ -26,20 +26,62 @@ Its logs are kept in `var/archive/2026-11-04-m0/`.
 
 | Gate | Claim | Command | Raw evidence | Status |
 |---|---|---|---|---|
-| G0 | baseline understood, plan reviewed | `./scripts/verify.sh --static`; `./scripts/permissions.sh --verify` | `var/g0/verify-static.log` (exit 0, 2 tests); `var/g0/permissions-verify.txt` (exit 0); `var/g0/git-status.txt` | Pending plan review |
-| G1 | browser foundations accessible; live slip captured read-only | — | — | Pending |
-| G2 | core safe and portable | — | — | Pending |
-| G3 | three adapters conform; manifests least-privileged | — | — | Pending |
-| G4 | pointer, keyboard, and `AXPress` equivalent | — | — | Pending |
-| G5 | browser differences accounted for | — | — | Pending |
+| G0 | baseline understood | `./scripts/verify.sh --static`; `./scripts/permissions.sh --verify` | `var/g0/verify-static.log` (exit 0); `var/g0/permissions-verify.txt` (exit 0); `var/g0/git-status.txt` | Pass |
+| G1 | browser foundations accessible; live slip captured read-only | `xcodebuild test`; `A11yProbe browsers`; `A11yProbe observe` | `var/p1/swift-test-5.log` (27 shell tests, 44 probe tests, exit 0); `var/live/draftkings/chrome/`, `var/live/draftkings/safari/` | In progress: launch smoke, shell AX audit, and the three-host tree comparison are not run yet |
+| G2 | core safe and portable | `pnpm --dir core test`; `pnpm --dir core run check`; two builds | `var/g2/core-test.log` (263 pass; portability ok; identical bundle digest twice) | Tests pass; independent review in progress |
+| G3 | three adapters conform; manifests least-privileged | `node --test fixtures/` | `var/g3/fixtures-test.log` (136 pass) | In progress: adapters not yet verified |
+| G4 | pointer, keyboard, and `AXPress` equivalent | `node scripts/matrix.mjs --browser <b> --variant <v>` | `var/matrix/chrome/native-latest.json`; `var/matrix/safari/native-latest.json`; `var/matrix/chrome/barrier-latest.json` | In progress: native pages done in both browsers; repaired pages and the live slip are not run yet |
+| G5 | browser differences accounted for | captures and matrix reports above | `docs/divergences.md` (six measured rows) | In progress |
 | G6 | complete | `./scripts/verify.sh` | — | Pending |
 
-## Known defects carried into G1
+## Fixture action matrix so far
 
-- `./scripts/verify.sh --static` launches `A11yHarness.app` as the unit-test
-  host (`TEST_HOST` is set for both test bundles in the generated project),
-  so the static verifier shows a window. The plan requires static
-  verification without foreground UI.
+Each cell is one fresh-load trial judged by the rule's declared effect: one
+journaled API call and the DOM assertion read through the accessibility
+tree. Browsers are reported separately and never pooled.
+
+### Native reference pages
+
+| Fixture | Chrome `AXPress` | Chrome pointer | Chrome Space | Chrome Return | Safari `AXPress` | Safari pointer | Safari Space | Safari Return |
+|---|---|---|---|---|---|---|---|---|
+| odds cell | pass | pass | pass | pass | pass | pass | pass | pass |
+| remove icon | pass | pass | pass | pass | pass | pass | pass | pass |
+| promo close | pass | pass | pass | pass | pass | pass | pass | pass |
+| market disclosure | pass | pass | pass | pass | divergence D1 | pass | pass | pass |
+| slip tab, singles | pass | pass | pass | pass | pass | pass | pass | pass |
+| slip tab, parlay | pass | pass | pass | pass | pass | pass | pass | pass |
+
+Chrome 159.0.8154.112: 24 of 24. Safari 27.2: 23 of 24, plus one recorded
+engine divergence (`docs/divergences.md` D1): Safari gives a native `summary`
+no accessibility action, so that one trial cannot be run through `AXPress`.
+
+### Deliberately broken pages, Chrome
+
+This is the barrier, measured. A control built from a `div` works by pointer
+and by `AXPress` and cannot be reached by keyboard at all.
+
+| Fixture | `AXPress` | Pointer | Space | Return |
+|---|---|---|---|---|
+| odds cell (`div`) | works | works | not reachable | not reachable |
+| slip tabs (`div`s) | works | works | not reachable | not reachable |
+| remove icon (unnamed `button`) | works | works | works | works |
+| market disclosure (`button`, no state) | works | works | works | works |
+| author-correct | works | works | works | works |
+
+The unnamed button and the stateless disclosure are operable; their barrier
+is a missing name and a missing state, which a keyboard user can press but a
+VoiceOver user cannot identify. The promo overlay row is omitted: it was run
+before the probe learned to close an icon-only close control and must be
+rerun.
+
+## Probe findings that changed the harness
+
+| Finding | Consequence |
+|---|---|
+| Chrome rebuilds a reduced accessibility tree, with no press actions, each time the request for it is re-sent. | The probe asks once and waits for Chrome's complete mode. A reading taken before this fix was withdrawn. |
+| Chrome does not reliably attach a new tab's tree, or finish rendering some pages, in a window that is hidden or covered. | A run keeps the browser in front and returns focus when it ends. |
+| A site can keep a zero-size dialog in its tree permanently. | A dialog with no size on screen is neither an overlay nor a challenge, and an overlay blocks only what it covers. |
+| An icon-only close control has no text to verify. | It may be closed when a rule declares it; a control with text must read as a close control and never as an accept control. |
 
 ## Dependency pins
 
