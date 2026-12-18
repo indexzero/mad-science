@@ -1,6 +1,6 @@
 ---
 subject: "draftkings.com, signed-out pages"
-status: "in progress: Chrome measured read-only; Safari, keyboard reach, and the populated slip not yet measured"
+status: "in progress: Chrome and Safari measured read-only; keyboard reach and the populated slip not yet measured"
 updated: "2026-12-18"
 origins_observed:
   - "https://www.draftkings.com"
@@ -18,13 +18,17 @@ row is added only after it has been observed.
 
 ## How this was measured
 
-| Item | Value |
-|---|---|
-| Browser | Google Chrome 159.0.8154.112 (Blink), dedicated throwaway profile, signed out |
-| Accessibility mode | Chrome's complete mode, requested once through `AXEnhancedUserInterface` |
-| Window | visible while captured (see M1) |
-| Probe | `A11yProbe observe`, read-only, pinned to one process, window, and origin |
-| Page condition | clear: no challenge, no overlay, signed-out markers present |
+| Item | Chrome | Safari |
+|---|---|---|
+| Browser | Google Chrome 159.0.8154.112 (Blink) | Safari 27.2 (WebKit) |
+| Profile | dedicated throwaway profile | the default profile, verified signed out before anything was stored |
+| Accessibility mode | complete mode, requested once through `AXEnhancedUserInterface` | always on |
+| Window | visible while captured (see M1) | in the background |
+| Probe | `A11yProbe observe`, read-only, pinned to one process, window, and origin | the same |
+| Page condition | clear: no challenge, no overlay, signed-out markers present | the same |
+
+The two browsers' captures are separate files and are never pooled. Where the
+counts below differ, that difference is the engine, not the page.
 
 ## Measurement notes
 
@@ -35,21 +39,31 @@ row is added only after it has been observed.
 
 ## Sportsbook home, `https://sportsbook.draftkings.com/`
 
-2,263 nodes; 837 expose `AXPress`; 444 of those have no accessible name.
+| Measure | Chrome | Safari |
+|---|---|---|
+| Nodes captured | 2,263 | 1,353 |
+| Nodes exposing `AXPress` | 837 | 394 |
+| Pressable nodes with no accessible name | 444 | 14 |
 
-| ID | Barrier | Role as exposed | Count | Locator | WCAG 2.0 | Status |
-|---|---|---|---|---|---|---|
-| B1 | Odds controls are named by price alone. The name carries no team, no market, and no line context, and names repeat across the grid. | `AXCheckBox` / `AXToggleButton` | 120 of 120 | `.cb-market__button` | 4.1.2, 2.4.6, 1.3.1 | measured |
-| B2 | The odds grid has no table structure: no table, row, cell, or header relationship is exposed anywhere on the page, so position gives no context either. | none | 0 table nodes | odds grid container | 1.3.1 | measured |
-| B3 | Clickable non-controls: elements that accept a press but have no role and no name. | `AXGroup`, some `AXEmptyGroup`, with `AXPress` | 444 unnamed | various | 4.1.2; 2.1.1 pending keyboard measurement | measured |
-| B4 | A stray alert dialog is always in the tree, zero pixels tall, inside the empty bet slip, with two operable buttons. | `AXGroup` / `AXApplicationAlertDialog` | 1 | `.dk-betslip-confirm-clear-all__wrapper` | 4.1.2, 1.3.1 | measured |
-| B5 | The bet slip's header control is named for the kind of widget it is, not for what it does or holds. | `AXButton` | 1 | `.sportsbook-betslip-accordion__accordion-header` | 2.4.6, 4.1.2 | measured |
-| B6 | A second family of odds controls is named by price and payout alone. | `AXCheckBox` / `AXToggleButton` | 20 of 20 | `.cc-odds-button` | 4.1.2, 2.4.6 | measured |
+| ID | Barrier | Locator | WCAG 2.0 | Chrome | Safari |
+|---|---|---|---|---|---|
+| B1 | Odds controls are named by price alone. The name carries no team, no market, and no line context, and names repeat across the grid. | `.cb-market__button` | 4.1.2, 2.4.6, 1.3.1 | 120 of 120, exposed as `AXCheckBox` / `AXToggleButton` | 120 of 120, exposed as `AXCheckBox` / `AXToggle` |
+| B2 | The odds grid has no table structure: no table, row, cell, or header relationship is exposed anywhere on the page, so position gives no context either. | odds grid container | 1.3.1 | 0 table nodes | 0 table nodes |
+| B3 | Clickable non-controls: elements that accept a press but have no role and no name. | various | 4.1.2; 2.1.1 pending keyboard measurement | 444 `AXGroup` | 14 `AXGroup` |
+| B4 | A stray alert dialog is always in the tree, zero pixels tall, inside the empty bet slip, with two operable buttons. | `.dk-betslip-confirm-clear-all__wrapper` | 4.1.2, 1.3.1 | exposed, as `AXApplicationAlertDialog` | not exposed |
+| B5 | The bet slip's header control is named for the kind of widget it is, not for what it does or holds. | `.sportsbook-betslip-accordion__accordion-header` | 2.4.6, 4.1.2 | 1 `AXButton` | 1 `AXButton` |
+| B6 | A second family of odds controls is named by price and payout alone. | `.cc-odds-button` | 4.1.2, 2.4.6 | 20 of 20 | 20 of 20 |
 
-What already works, so a repair must not disturb it: all 140 odds controls
-expose a press action and a pressed state; sport tabs are exposed as tab
-buttons with a selected state; the page has 9 landmarks, 21 headings, and 4
-live regions.
+B1, B2, B5, and B6 are the page: both engines report them identically. B3 and
+B4 are where the engines differ. Blink exposes many more generic containers
+as pressable than WebKit does, and only Blink exposes the stray dialog. A
+repair for B4 is therefore needed for Chrome users and must be a no-op in
+Safari.
+
+What already works in both browsers, so a repair must not disturb it: all
+140 odds controls expose a press action and a pressed state; the page has 9
+landmarks, 21 headings, and 4 live regions. Sport tabs are exposed with a
+selected state in both, as `AXTabButton` in Chrome.
 
 ## Main site home, `https://www.draftkings.com/`
 
@@ -64,7 +78,7 @@ live regions.
 
 ## Not yet measured
 
-- Safari/WebKit, for every row above. Blink and WebKit results stay separate.
+- The main site home page in Safari.
 - Keyboard reach and order: which of these controls Tab can reach.
 - The bet slip holding a selection: its structure, the stake field's name,
   the remove control's name, and what is announced on add and remove.
