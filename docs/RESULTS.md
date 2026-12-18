@@ -27,11 +27,11 @@ Its logs are kept in `var/archive/2026-11-04-m0/`.
 | Gate | Claim | Command | Raw evidence | Status |
 |---|---|---|---|---|
 | G0 | baseline understood | `./scripts/verify.sh --static`; `./scripts/permissions.sh --verify` | `var/g0/verify-static.log` (exit 0); `var/g0/permissions-verify.txt` (exit 0); `var/g0/git-status.txt` | Pass |
-| G1 | browser foundations accessible; live slip captured read-only | `xcodebuild test`; `A11yProbe browsers`; `A11yProbe observe` | `var/p1/swift-test-5.log` (27 shell tests, 44 probe tests, exit 0); `var/live/draftkings/chrome/`, `var/live/draftkings/safari/` | In progress: launch smoke, shell AX audit, and the three-host tree comparison are not run yet |
+| G1 | browser foundations accessible; live slip captured read-only | `xcodebuild test`; `node scripts/shell-audit.mjs`; `node scripts/matrix.mjs --browser shell --variant native --channels capture`; `A11yProbe browsers`; `A11yProbe observe` | `var/p1/swift-test-7.log` (27 shell tests, 51 probe tests, exit 0); `var/g1/shell-audit.json` (six controls and four menu key equivalents pass); `var/matrix/shell/native-captures-latest.json` (the shell launches and loads all five pages); `var/matrix/compare/native-shell-vs-safari/` (equivalent); `var/live/draftkings/chrome/`, `var/live/draftkings/safari/` | In progress: the slip holding a selection is not captured yet |
 | G2 | core safe and portable | `pnpm --dir core test`; `pnpm --dir core run check`; two builds | `var/g2/core-test.log` (263 pass; portability ok; identical bundle digest twice) | Tests pass; independent review in progress |
 | G3 | three adapters conform; manifests least-privileged | `node --test fixtures/` | `var/g3/fixtures-test.log` (136 pass) | In progress: adapters not yet verified |
 | G4 | pointer, keyboard, and `AXPress` equivalent | `node scripts/matrix.mjs --browser <b> --variant <v>` | `var/matrix/chrome/native-latest.json`; `var/matrix/safari/native-latest.json`; `var/matrix/chrome/barrier-latest.json` | In progress: native pages done in both browsers; repaired pages and the live slip are not run yet |
-| G5 | browser differences accounted for | captures and matrix reports above | `docs/divergences.md` (six measured rows) | In progress |
+| G5 | browser differences accounted for | `A11yProbe diff --left <capture> --right <capture>` | `docs/divergences.md` (eight measured rows); `var/matrix/compare/native/` (Safari against Chrome, every difference explained) | In progress: repaired pages and the repaired live slip are not compared yet |
 | G6 | complete | `./scripts/verify.sh` | — | Pending |
 
 ## Fixture action matrix so far

@@ -46,6 +46,13 @@ Native fixture pages, Safari against Chrome (`var/matrix/compare/native/`):
 Every difference on these five pages is one of the rows above. Nothing is
 left unexplained.
 
+The same five pages, development shell against Safari
+(`var/matrix/compare/native-shell-vs-safari/`): equivalent on every page.
+Zero field differences, no node on one side only, and identical node counts
+(19, 16, 8, 17, 18). On these pages the `WKWebView` shell exposes exactly the
+tree Safari exposes, so a repair developed against the shell is a faithful
+preview of Safari and still has to be measured separately in Chrome.
+
 Candidates to check, from published guidance and not yet measured here:
 
 - Safari drops list semantics from `ul` and `ol` styled with

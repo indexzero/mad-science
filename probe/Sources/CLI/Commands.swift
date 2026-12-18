@@ -420,7 +420,28 @@ enum ProbeCLI {
         options.includeValues = arguments.has("--include-values")
         if let depth = arguments.int("--max-depth") { options.maxDepth = max(1, min(depth, 200)) }
         if let nodes = arguments.int("--max-nodes") { options.maxNodes = max(1, min(nodes, 50_000)) }
-        let wholeWindow = arguments.string("--scope") == "window"
+        let scope = arguments.string("--scope") ?? "webarea"
+        let wholeWindow = scope == "window"
+        // The application's own menus: structure and key equivalents. Used
+        // to audit the development shell, which is not page content.
+        if scope == "menubar" {
+            guard let menuBar = AXBridge.menuBar(of: session.app) else {
+                throw ProbeError.target("the application exposes no menu bar")
+            }
+            let (menus, menuStats) = AXBridge.capture(menuBar, options: options)
+            var result: [String: Any] = ["pin": session.pinJSON, "nodes": menuStats.nodes, "scope": "menubar"]
+            if let out = arguments.string("--out") {
+                let url = URL(fileURLWithPath: out)
+                try? FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let treeObject = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(menus))
+                let data = try JSONSerialization.data(
+                    withJSONObject: ["scope": "menubar", "tree": treeObject], options: [.sortedKeys])
+                try data.write(to: url, options: .atomic)
+                result["out"] = url.path
+            }
+            return result
+        }
 
         let (captured, stats) = AXBridge.capture(wholeWindow ? session.window : session.webArea, options: options)
         let tree = options.includeValues ? captured : captured.redactedForStorage()

@@ -8,7 +8,7 @@
 // are written separately and are never pooled.
 //
 // Usage:
-//   node scripts/matrix.mjs --browser chrome|safari [--variant native|barrier|repaired]
+//   node scripts/matrix.mjs --browser chrome|safari|shell [--variant native|barrier|repaired]
 //                           [--channels ax-press,pointer,keyboard] [--fixtures a,b]
 //
 // Loopback fixtures only. This script never opens a non-loopback URL.
@@ -30,6 +30,9 @@ const CHROME_PROFILE = join(ROOT, 'var/profiles/chrome-matrix');
 // Chrome's complete accessibility mode from the first frame, so every
 // capture sees the tree a screen-reader user's Chrome would build.
 const CHROME_FLAGS = ['--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility=complete'];
+// The WKWebView development shell, built by the Xcode project.
+const SHELL_APP = join(ROOT, 'var/DerivedData/Build/Products/Debug/A11yHarness.app');
+const SHELL_BUNDLE = 'com.indexzero.madscience.a11y-harness';
 
 // Engine differences that have been measured, written up with their user
 // impact in docs/divergences.md, and are therefore not failures of the
@@ -53,8 +56,8 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const browser = args.browser;
-if (!['chrome', 'safari'].includes(browser)) {
-  console.error('usage: matrix.mjs --browser chrome|safari [--variant native|barrier|repaired] [--channels ...] [--fixtures ...]');
+if (!['chrome', 'safari', 'shell'].includes(browser)) {
+  console.error('usage: matrix.mjs --browser chrome|safari|shell [--variant native|barrier|repaired] [--channels ...] [--fixtures ...]');
   process.exit(64);
 }
 const variant = args.variant ?? 'native';
@@ -63,7 +66,7 @@ if (!['native', 'barrier', 'repaired'].includes(variant)) throw new Error(`unkno
 const channels = (args.channels ?? 'ax-press,pointer,keyboard').split(',');
 const captureOnly = channels.length === 1 && channels[0] === 'capture';
 const onlyFixtures = args.fixtures ? new Set(args.fixtures.split(',')) : null;
-const bundleID = browser === 'chrome' ? 'com.google.Chrome' : 'com.apple.Safari';
+const bundleID = browser === 'chrome' ? 'com.google.Chrome' : browser === 'safari' ? 'com.apple.Safari' : SHELL_BUNDLE;
 const PORT = args.port ? Number(args.port) : variant === 'repaired' ? RULE_PORT : PRIVATE_PORT;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 
@@ -129,8 +132,30 @@ async function resetJournal() {
 
 // MARK: browser control (navigation only; never a page action)
 
+let armed = false;
 let chromePID = null;
+let shellPID = null;
 let trialCounter = 0;
+
+// The shell is one window and one tab, so a fresh load is a fresh launch.
+async function relaunchShell(url) {
+  if (shellPID) {
+    if (armed) probe('disarm', ['--bundle', bundleID, '--pid', String(shellPID)]);
+    try { process.kill(shellPID, 'SIGTERM'); } catch { /* already gone */ }
+    for (let i = 0; i < 40 && run('ps', ['-p', String(shellPID)]).code === 0; i += 1) await sleep(100);
+    shellPID = null;
+  }
+  if (!existsSync(SHELL_APP)) throw new Error(`the shell is not built: ${SHELL_APP}`);
+  const extra = variant === 'repaired' ? [] : ['--no-userscripts'];
+  run('open', ['-g', '-n', SHELL_APP, '--args', '--root', ROOT, '--url', url, ...extra]);
+  for (let i = 0; i < 60 && !shellPID; i += 1) {
+    const listing = run('pgrep', ['-f', '--', `A11yHarness.app/Contents/MacOS/A11yHarness.*${url.replace(/[.?]/g, '\\$&')}`]).stdout.trim().split('\n').filter(Boolean);
+    if (listing.length > 0) shellPID = Number(listing[0]);
+    else await sleep(150);
+  }
+  if (!shellPID) throw new Error('the shell did not start');
+  armed = false;
+}
 
 function chromeMainPIDs() {
   return run('pgrep', ['-f', '--', `--user-data-dir=${CHROME_PROFILE}`]).stdout.trim().split('\n').filter(Boolean)
@@ -150,7 +175,9 @@ async function openFresh(path) {
   trialCounter += 1;
   if (!path.startsWith('/')) throw new Error('path must be absolute');
   const url = `${ORIGIN}${path}?trial=${trialCounter}`;
-  if (browser === 'chrome') {
+  if (browser === 'shell') {
+    await relaunchShell(url);
+  } else if (browser === 'chrome') {
     mkdirSync(CHROME_PROFILE, { recursive: true });
     run('open', ['-g', '-n', '-a', CHROME_APP, '--args', `--user-data-dir=${CHROME_PROFILE}`, ...CHROME_FLAGS, url]);
     for (let i = 0; i < 40 && !chromePID; i += 1) {
@@ -183,7 +210,9 @@ async function openFresh(path) {
 
 function target() {
   const base = ['--bundle', bundleID, '--origin', ORIGIN];
-  return browser === 'chrome' ? [...base, '--pid', String(chromePID)] : base;
+  if (browser === 'chrome') return [...base, '--pid', String(chromePID)];
+  if (browser === 'shell') return [...base, '--pid', String(shellPID)];
+  return base;
 }
 
 async function waitForElement(domID, timeoutMs = 12_000) {
@@ -239,6 +268,9 @@ async function act(command, argv) {
 }
 
 function cleanup() {
+  if (browser === 'shell' && shellPID) {
+    try { process.kill(shellPID, 'SIGTERM'); } catch { /* already gone */ }
+  }
   if (browser === 'chrome' && chromePID) {
     // The dedicated instance is ours; confirm it before ending it.
     const commandLine = run('ps', ['-o', 'command=', '-p', String(chromePID)]).stdout;
@@ -276,7 +308,6 @@ function domIDFor(rule) {
   return byID ? byID[1] : null;
 }
 
-let armed = false;
 function ensureArmed() {
   if (armed) return { ok: true };
   let result = probe('arm', [...target(), '--no-wait']);
@@ -382,7 +413,8 @@ try {
   // reliably attach a new tab's tree, or finish rendering, in a window that
   // is hidden or covered. disarm gives focus back at the end. Safari builds
   // its tree in the background, so a capture-only run there takes no focus.
-  if (!(captureOnly && browser === 'safari')) {
+  // The shell relaunches for every trial, so it is armed per trial instead.
+  if (browser === 'chrome' || (browser === 'safari' && !captureOnly)) {
     const arming = ensureArmed();
     if (!arming.ok) throw new Error(`could not bring ${browser} forward: ${arming.error}`);
   }
@@ -408,7 +440,10 @@ try {
   const seen = probe('observe', [...target(), '--out', capture]);
   if (seen.ok) environment = JSON.parse(readFileSync(capture, 'utf8')).environment;
 } finally {
-  if (armed) probe('disarm', browser === 'chrome' ? ['--bundle', bundleID, '--pid', String(chromePID)] : ['--bundle', bundleID]);
+  if (armed) {
+    const pid = browser === 'chrome' ? chromePID : browser === 'shell' ? shellPID : null;
+    probe('disarm', pid ? ['--bundle', bundleID, '--pid', String(pid)] : ['--bundle', bundleID]);
+  }
   cleanup();
 }
 

@@ -40,6 +40,7 @@ enum AXBridge {
         "AXValue", "AXPlaceholderValue", "AXDOMIdentifier", "AXDOMClassList",
         "AXEnabled", "AXFocused", "AXSelected", "AXExpanded", "AXRequired", "AXInvalid",
         "AXARIALive", "AXPosition", "AXSize", "AXURL", "AXChildren",
+        "AXMenuItemCmdChar", "AXMenuItemCmdModifiers",
     ]
 
     // MARK: Raw reads
@@ -178,6 +179,11 @@ enum AXBridge {
     /// Raw `AXError` codes from the most recent request, by attribute name.
     static var lastAccessibilityRequestCodes: [String: Int] = [:]
 
+    static func menuBar(of app: AXUIElement) -> AXUIElement? {
+        guard let value = copy(app, "AXMenuBar"), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
     static func windows(of app: AXUIElement) -> [AXUIElement] {
         elements(copy(app, "AXWindows"))
     }
@@ -299,6 +305,16 @@ enum AXBridge {
             node.checked = (value as? NSNumber).map { $0.stringValue }
         } else if includeValues, !node.isSecure {
             node.value = (value as? String) ?? (value as? NSNumber).map { $0.stringValue }
+        }
+        if let character = attributes["AXMenuItemCmdChar"] as? String, !character.isEmpty {
+            // Modifier bits: shift 1, option 2, control 4, no-command 8.
+            let bits = (attributes["AXMenuItemCmdModifiers"] as? NSNumber)?.intValue ?? 0
+            var parts: [String] = []
+            if bits & 4 != 0 { parts.append("ctrl") }
+            if bits & 2 != 0 { parts.append("opt") }
+            if bits & 1 != 0 { parts.append("shift") }
+            if bits & 8 == 0 { parts.append("cmd") }
+            node.shortcut = (parts + [character]).joined(separator: "+")
         }
         if role == "AXWebArea" {
             node.url = urlString(attributes["AXURL"])

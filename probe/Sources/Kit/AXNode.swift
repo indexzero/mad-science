@@ -51,6 +51,9 @@ public struct AXNode: Equatable, Sendable, Codable {
     /// `AXARIALive`: the live-region politeness the browser exposes.
     public var live: String?
     public var actions: [String]
+    /// A menu item's key equivalent, for example "cmd+R". Application menus
+    /// only; never page content.
+    public var shortcut: String?
     public var frame: Frame?
     public var url: String?
     public var children: [AXNode]
@@ -78,6 +81,7 @@ public struct AXNode: Equatable, Sendable, Codable {
         checked: String? = nil,
         live: String? = nil,
         actions: [String] = [],
+        shortcut: String? = nil,
         frame: Frame? = nil,
         url: String? = nil,
         children: [AXNode] = [],
@@ -103,6 +107,7 @@ public struct AXNode: Equatable, Sendable, Codable {
         self.checked = checked
         self.live = live
         self.actions = actions
+        self.shortcut = shortcut
         self.frame = frame
         self.url = url
         self.children = children
