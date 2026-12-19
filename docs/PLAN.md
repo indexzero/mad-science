@@ -156,18 +156,27 @@ string prefixes.
 is truthful; `aria-label`, `aria-labelledby`, `aria-describedby`; `aria-live`,
 `aria-atomic`, and `aria-*` states backed by current application state;
 `tabindex` where a real action already exists; and keyboard activation for a
-control truthfully repaired as a button. Enter activates on `keydown`, Space
-on `keyup` with `preventDefault` on its `keydown`, as a native button does.
-Nothing else: no style, layout, content, network, prototype, or business
-logic changes, and no click action that does not already exist.
+control truthfully repaired as a button or a link. Enter activates on
+`keydown` and Space on `keyup`, as a native button does, but the core decides
+only after the page has handled the key: a page that already acts on it, or
+an ancestor that cancels it, gets no second click. A held Enter activates
+once. A state needs a role that supports it, and keyboard activation needs
+`tabindex` 0. Nothing else: no style, layout, content, network, prototype, or
+business logic changes, and no click action that does not already exist.
 
 **Fail closed.** For each rule in scope: query; compare the exact count;
 compute existing native and ARIA semantics; if the count drifted or a
 non-empty semantic would be overwritten, emit `drift` or `skipped` and apply
 nothing; otherwise apply the whole patch atomically, remember the node in a
 `WeakSet`, and never write a page-visible marker. A debounced, bounded
-`MutationObserver` re-evaluates only affected scopes. An explicit `override`
-needs fixture evidence and its own review.
+`MutationObserver` re-evaluates the rules in scope on every change, text
+changes included. What was applied is checked again each time: a literal
+name must still contain the control's visible text, every ID a patch refers
+to must still resolve, and a claimed native role must still be there; when
+one is not, the patch is taken back and `drift` is reported. A rule that
+keeps flapping is stopped for the document. An explicit `override` needs
+fixture evidence and its own review, and a role is never written over a
+native role without one.
 
 **Review checks.** A repaired accessible name contains the control's visible
 text. Native HTML is the reference; ARIA is the constrained fallback.
@@ -211,8 +220,11 @@ export default function run({ document, report, signal }) {
 ## 8. Telemetry
 
 The host accepts a closed event schema and rejects malformed types, extra
-keys, oversized strings, and unknown event names. Local JSONL may hold rule
-ID, event kind, normalized origin and path, match count, allowed attribute
+keys, oversized strings, and unknown event names. The core starts and
+reports only on a document whose exact origin is on the allowlist. Local
+JSONL may hold rule ID, event kind, origin, a declared path (the rule's or
+the script's own path or pattern, and `/` for a page no rule declares, never
+the address bar's pathname), match count, allowed attribute
 names, monotonic timestamps, and stripped resource signatures
 `(origin, pathname, initiatorType)`. It never holds cookies, headers, bodies,
 query strings, fragments, form values, credentials, or arbitrary page text. A

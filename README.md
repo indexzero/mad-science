@@ -168,6 +168,10 @@ A site script is custom JavaScript for one site, named for where it runs:
 | `example.com%2fpath%2fpage.js` | exactly `https://example.com/path/page` |
 | `example.com%2fevents%2f*.js` | `https://example.com/events/` and everything under it |
 
+One scope has one spelling. The only escapes are `%3a` before a port,
+`%2f` for each slash, and `%25` for a literal `%` in a path; the build
+refuses any other spelling, and two files for the same scope.
+
 It is an ES module whose default export receives
 `{ document, window, report, signal }`. It runs in the isolated world, in all
 three hosts, unchanged. Shared helpers live in `userscripts/lib/`. One file
