@@ -105,10 +105,17 @@ then found two ways it could leave an untrue name: a group whose market
 headings the script's selector misses was read under the previous group's
 headings, and a name it wrote could come back, stale, with markup the page
 had saved after the script ended. Both are fixed in the commit that adds
-this paragraph: a group needs headings of its own, and a guard takes a
-returning name off. The fixed helper has not been measured on the page
-again and has not been reviewed; until both are done, the table above is
-not evidence for it.
+commit `4a85dff`: a group needs headings of its own, and a guard takes a
+returning name off.
+
+The fixed helper was measured on the page the same way, later on
+2026-12-19, read-only: 120 toggles, 120 of 120 named in three parts, 120
+distinct names, 40 sides on exactly three controls each, 3 markets on
+exactly forty each; page clear and signed out. So every one of the 20
+groups has a run of headings of its own that the script's selector matches.
+The capture is the `02-with-site-script.json` named below; the earlier one
+is kept beside it as `02-with-site-script.at-42550db.json`. The fixed
+helper has not yet been reviewed.
 
 Evidence: `var/live/draftkings/shell/01-before.json` and
 `var/live/draftkings/shell/02-with-site-script.json`. This is the WebKit
