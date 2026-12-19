@@ -119,10 +119,45 @@ helper has not yet been reviewed.
 
 Evidence: `var/live/draftkings/shell/01-before.json` and
 `var/live/draftkings/shell/02-with-site-script.json`. This is the WebKit
-engine in the shell. The same script has not yet been measured in Safari or
-Chrome, where it runs through the extension. B2 (no table structure) is
-answered by the names, not by adding structure; B5 and B6 are not repaired
-yet.
+engine in the shell. B2 (no table structure) is answered by the names, not
+by adding structure; B5 and B6 are not repaired yet.
+
+### In installed Safari and Chrome, through the extension
+
+Measured on 2026-12-19 with the development extension loaded by the owner in
+each browser and the build of `4a85dff`. Read-only: the signed-out page was
+loaded and captured through the accessibility API; nothing was pressed. The
+two browsers are separate measurements and are not pooled.
+
+| | Chrome 159 | Safari 27.2 |
+|---|---|---|
+| Page condition; signed out; path | clear; yes; `/` | clear; yes; `/` |
+| Main odds toggles exposed | 116 | 116 |
+| Named side, market, then the control's own text | 116 of 116 | 116 of 116 |
+| Distinct names | 116 | 116 |
+| Sides (row headers) | 40 | 40 |
+| Controls per side | 2 or 3 | 2 or 3 |
+| Markets (column headers), controls on each | 3: 36, 40, 40 | 3: 36, 40, 40 |
+| Sides whose named controls sit on one line on screen | 40 of 40 | 40 of 40 |
+| Markets whose named controls sit at one horizontal position | 3 of 3 | 3 of 3 |
+
+The last two rows check each written name against the frame the browser
+reports for its control: every control that carries a side's name is on that
+side's line, and every control that carries a market's name is in that
+market's column.
+
+Both browsers exposed 116 toggles here, against 120 in the shell ten
+minutes earlier and in the captures of 2026-12-18: four sides showed two
+toggles, all four gaps in one market. The page's content had changed, the
+same way in both browsers. Every exposed toggle was still named, so those
+groups still held six elements of the control's class; what the four
+unexposed ones are was not determined, because this method reads the
+accessibility tree and not the markup.
+
+Evidence: `var/live/draftkings/chrome/05-with-extension.json` and
+`var/live/draftkings/safari/05-with-extension.json`; before, without the
+extension, `var/live/draftkings/chrome/04-sportsbook-home.json` and
+`var/live/draftkings/safari/01-sportsbook-home.json`.
 
 ## Main site home, `https://www.draftkings.com/`
 

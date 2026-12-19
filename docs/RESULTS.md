@@ -117,6 +117,30 @@ Evidence: `var/matrix/chrome/barrier-latest.json`,
 `--fixtures fixture-odds-grid`. The table-based reference page for this
 fixture is not measured yet (see the table finding below).
 
+### Repaired pages through the extension, each browser
+
+Run on 2026-12-19 after the owner loaded the development extension in each
+browser. The matrix first confirms the extension's `ready` event and that
+its build equals the one on disk (`var/matrix/<browser>/handshake.json`,
+coreHash `9d053d8c1672…`, rulesHash `393260af4afa…`).
+
+| | Chrome 159 | Safari 27.2 |
+|---|---|---|
+| Trials that produced the declared effect (AXPress, pointer, Space, Return) | 31 of 32 | 32 of 32 |
+| Accessibility-tree checks on repaired pages | 75 of 75 | 75 of 75 |
+
+The one Chrome trial that did not pass is the pointer on the promo
+overlay's close control: the probe refused it as `pointer-not-on-target`,
+because the element under the pointer was not the control it had judged.
+The same control passes by AXPress and by both keys in Chrome, and by all
+four channels in Safari. Whether the close control is partly covered in
+Chrome or the hit test lands on its glyph is not yet determined.
+
+Reports: `var/matrix/chrome/repaired-2026-12-19T05-35-26-046Z.json`,
+`var/matrix/chrome/checks-repaired-2026-12-19T05-36-22-357Z.json`,
+`var/matrix/safari/repaired-2026-12-19T05-37-39-530Z.json`,
+`var/matrix/safari/checks-repaired-2026-12-19T05-38-13-446Z.json`.
+
 ## Accessibility-tree checks
 
 `node scripts/matrix.mjs --browser <b> --variant native|repaired --channels
