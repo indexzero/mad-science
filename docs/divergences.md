@@ -22,6 +22,15 @@ report under `var/`.
 | D8 | `form` with no accessible name | landmark | exposed as a form landmark (`AXLandmarkForm`) | not a landmark | A Safari VoiceOver user meets an extra, unnamed form landmark. | Recorded. Naming the form, or not using one, removes it. |
 | D9 | live sportsbook, bet-slip header button | descendants | the button holds its own label only | the button's subtree also holds the site's permanent, zero-height confirm dialog and its two buttons | In Chrome an assistive client can reach a "confirm" dialog's controls inside a collapsed header, with nothing on screen. In Safari it cannot. | Recorded. The probe's policy reads a control's whole subtree, so it refuses the header in Chrome and allows it in Safari (`var/policy/judge-*.json`). Nothing planned needs the header. |
 | D10 | clickable `div` with no role (broken fixture pages) | whether the control exists | not a node at all. Its text is exposed as a pressable `AXStaticText` with no identity; an icon-only one, having no text, is absent from the tree | an unnamed `AXGroup` that offers `AXPress` | In Safari a VoiceOver user meets loose pressable text with nothing to say it is a control, and an icon-only control such as a pop-up's close button cannot be found at all. In Chrome the control exists but has no name and cannot be reached by keyboard. | Recorded (`var/matrix/safari/captures/barrier/`). A repair that gives the element a role makes it a node in both. |
+| D11 | a field described by an element that is itself an alert or a status (`aria-describedby` pointing at `role="alert"` or `role="status"`) | the field's description | none: the field exposes no description, whether the target is hidden or shown | the target's text | In Safari a VoiceOver user hears the alert once and then finds a field with nothing tied to it. In Chrome the error stays attached to the field. | Measured on a scratch page in Safari, the shell, and Chrome. In both engines a description pointing at an element with `aria-live` and no role, or at text inside the alert, is exposed. The fixture rule now points at the text inside the alert, and the repaired page passes in the shell. |
+| D12 | native `dialog` that opened by itself, after it is closed | where focus is | no element in the page, and not the document, reports focus | the document reports focus | Not yet explained. Seen twice in Safari on the native reference page. | Recorded as an open observation; the repaired page, which returns focus to the heading, passes. |
+
+One thing the development shell does differently from both browsers: the
+accessibility hit test at a point stops at the SwiftUI container around its
+web view, so the probe, which will not click unless the control itself is
+under the pointer, refuses every pointer click there. The shell is driven
+through AXPress and the keyboard; the pointer is measured in Safari and
+Chrome.
 
 One thing both engines do the same way, which the probe has to allow for: an
 HTML table's cells appear two or three times in the accessibility tree, under

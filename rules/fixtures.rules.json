@@ -58,7 +58,7 @@
       "expectedMatches": 1,
       "targetHasNativeRole": true,
       "patch": {
-        "aria-describedby": "stake-error",
+        "aria-describedby": "stake-error-text",
         "aria-invalid": { "bind": { "selector": "#stake-error", "when": "visible" } }
       },
       "expect": {

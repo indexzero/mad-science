@@ -362,16 +362,20 @@ export const SCENARIOS = [
   {
     fixture: 'unmatched',
     variants: ['repaired'],
-    about: 'a page no rule targets is left as it was',
+    about: 'a correct page no rule targets is left exactly as its author made it',
     async run(c) {
       await c.sleep(900);
       const tree = await c.capture();
       const control = byId(tree, 'odds-home');
+      // The page's own control is a native button that names itself by its
+      // text. Nothing may have been added to it.
       return [
-        // Without this the checks below would pass on a page that never loaded.
         check('the page is there', byId(tree, 'status') !== null),
-        check('the control was given no role', control?.node.role !== 'AXButton', control?.node.role ?? 'not exposed'),
-        check('the control was given no name', nameOf(control?.node) === '', nameOf(control?.node)),
+        check('the control is still the author\'s button', control?.node.role === 'AXButton', control?.node.role ?? 'not exposed'),
+        check('its name is still its own text', nameOf(control?.node) === 'Home win, 2.10', nameOf(control?.node)),
+        check('it was given no description', (control?.node.help ?? '') === '', control?.node.help),
+        check('it was given no state', control?.node.expanded !== true && control?.node.checked === undefined,
+          `${control?.node.expanded}/${control?.node.checked}`),
       ];
     },
   },

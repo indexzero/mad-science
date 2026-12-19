@@ -322,6 +322,13 @@ function checkContext(page, allRules) {
       return outcome(await act('press', [...target(), '--dom-id', id, '--action-class', actionClass, ...onPage]));
     },
     async click(id, actionClass) {
+      // The shell hosts its web view inside a SwiftUI container, and the
+      // accessibility hit test at a point stops at that container, so the
+      // probe rightly refuses a pointer click there. The shell's checks act
+      // through AXPress; the pointer is measured in Safari and Chrome.
+      if (browser === 'shell') {
+        return outcome(await act('press', [...target(), '--dom-id', id, '--action-class', actionClass, ...onPage]));
+      }
       const arming = ensureArmed();
       if (!arming.ok) return { ok: false, error: arming.error };
       return outcome(await act('click', [...target(), '--dom-id', id, '--action-class', actionClass, ...onPage]));

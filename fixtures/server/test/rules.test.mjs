@@ -349,7 +349,11 @@ describe('per-fixture requirements', () => {
     // checks the claim against the element before it writes anything.
     assert.equal(field.targetHasNativeRole, true);
     assert.deepEqual(field.patch['aria-invalid'], { bind: { selector: '#stake-error', when: 'visible' } });
-    assert.equal(field.patch['aria-describedby'], 'stake-error');
+    // The description points at the error's own text, inside the element the
+    // other rule makes an alert. Measured: in WebKit a field described by an
+    // element whose own role is alert or status gets no description at all
+    // (docs/divergences.md, D11); described by the text inside it, it does.
+    assert.equal(field.patch['aria-describedby'], 'stake-error-text');
     const message = byId('fixture-stake-error-message');
     assert.equal(message.selector, '#stake-error');
     assert.deepEqual(message.patch, { role: 'alert' });

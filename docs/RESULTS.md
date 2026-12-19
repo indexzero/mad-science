@@ -51,9 +51,14 @@ tree. Browsers are reported separately and never pooled.
 | slip tab, singles | pass | pass | pass | pass | pass | pass | pass | pass |
 | slip tab, parlay | pass | pass | pass | pass | pass | pass | pass | pass |
 
-Chrome 159.0.8154.112: 24 of 24. Safari 27.2: 23 of 24, plus one recorded
-engine divergence (`docs/divergences.md` D1): Safari gives a native `summary`
-no accessibility action, so that one trial cannot be run through `AXPress`.
+Chrome 159: 28 of 28 with the odds grid's table page included. Safari 27.2:
+27 of 28, plus one recorded engine divergence (`docs/divergences.md` D1):
+Safari gives a native `summary` no accessibility action, so that one trial
+cannot be run through `AXPress`. These are the runs of 2026-12-19 with the
+probe as fixed after the second review, pointer hit test included
+(`var/matrix/chrome/native-latest.json`,
+`var/matrix/safari/native-latest.json`); each wrote that browser's parity
+record in the new format.
 
 ### Deliberately broken pages, Chrome
 
@@ -122,37 +127,48 @@ it back, that a region which changes by itself is live, and that a page no
 rule targets is left as it was. The scenarios are in
 `scripts/lib/ax-checks.mjs`.
 
-Native reference pages, 2026-12-18:
+Native reference pages, with the probe as fixed after the second review
+(2026-12-19):
 
 | Scenario | Chrome 159 | Safari 27.2 |
 |---|---|---|
 | odds cell: role, name, press action | 4 of 4 | 4 of 4 |
 | remove icon: name of an icon-only control | 4 of 4 | 4 of 4 |
 | stake field: programmatic label | 3 of 3 | 3 of 3 |
-| stake error: invalid state, error exposed, described, announced, focus | 9 of 11 | 9 of 11 |
+| stake error: invalid state, error exposed, described, announced, focus | 11 of 11 | 11 of 11 |
 | promo overlay: named dialog, focus in, page inert, close, focus back | 12 of 12 | 11 of 12 |
 | live odds: polite live region before and after a change | 4 of 4 | 4 of 4 |
 | market disclosure: collapsed, operable, expanded, content exposed | 5 of 5 | 5 of 5 |
 | slip tabs: which one is chosen, before and after | 4 of 4 | 4 of 4 |
-| odds grid: twelve controls, in a table, operable | 4 of 5 | 4 of 5 |
-| Total | 48 of 51 | 47 of 51 |
+| odds grid: twelve controls, in a table, operable, price follows | 6 of 6 | 6 of 6 |
+| Total | 53 of 53 | 52 of 53 |
 
 Evidence: `var/matrix/chrome/checks-native-latest.json`,
-`var/matrix/safari/checks-native-latest.json`. The repaired pages have not
-been checked yet.
+`var/matrix/safari/checks-native-latest.json`. The one miss, in Safari, is
+divergence D12: after the native dialog that opened by itself is closed, no
+element reports focus. Two earlier misses are gone because the probe now
+reads a description from `AXCustomContent` and no longer walks a table's
+cells twice.
 
-Every miss is a finding:
+Repaired pages in the development shell, the same core and rules injected
+through the named content world (2026-12-19):
 
-- **Stake error, both browsers (2 checks each).** The error is on the page
-  and the field reports invalid, but the probe sees no description on the
-  field. Both engines expose `aria-describedby` through `AXCustomContent`
-  and leave `AXHelp` empty; the probe reads only `AXHelp`. Measured by
-  listing the field's attributes in each browser. The probe has to read
-  `AXCustomContent`; until it does, no capture shows a description.
-- **Odds grid, both browsers (1 check each).** The table finding below.
-- **Promo overlay, Safari (1 check).** After the native dialog, which opened
-  by itself, is closed, no element in the page and not the document reports
-  focus. Chrome reports the document. Not yet explained.
+| | WKWebView shell |
+|---|---|
+| Action matrix through `AXPress`, eight fixtures including the odds grid | 8 of 8 (`var/matrix/shell/repaired-latest.json`) |
+| Accessibility-tree checks, twelve scenarios including the three pages that must stay unchanged | 75 of 75 (`var/matrix/shell/checks-repaired-latest.json`) |
+
+The first run of those checks was 61 of 67 and found a real defect in the
+fixture rule pack: the repaired stake field had no description in WebKit,
+because the rules described the field by an element that another rule made an
+alert (divergence D11). The rule now points at the text inside the alert.
+The other misses were two faults in the checks themselves, corrected: the
+"unmatched" page is a correct page and is now checked as one, and the shell
+cannot be clicked through its SwiftUI container, so its checks act through
+`AXPress`.
+
+The repaired pages have not been checked in Safari or Chrome yet: that needs
+the extension loaded in each.
 
 ## Target guards
 
