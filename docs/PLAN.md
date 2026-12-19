@@ -280,11 +280,15 @@ Fixture 12 reproduces barrier B1 of
 [`subjects/draftkings/BARRIERS.md`](subjects/draftkings/BARRIERS.md) with
 invented teams and its own class names. Its site script,
 `userscripts/127.0.0.1%3a41731%2fodds-grid.html.js`, and the live subject's,
-`userscripts/sportsbook.draftkings.com.js`, differ only in their selectors:
-both call `userscripts/lib/grid-context.js`, which gives each control the
-reading a data table would give it (row header, column header, then the
-control's own visible text) and writes nothing when a group's control count
-is not rows times columns.
+`userscripts/sportsbook.draftkings.com%2f.js`, differ only in their
+selectors: both call `userscripts/lib/grid-context.js`, which gives each
+control the reading a data table would give it (row header, column header,
+then the control's own visible text). It names a control only while its
+group is exactly rows times columns and the control sits on its row header's
+line and under its column header on screen, reads only text that is shown,
+and takes its name back from any control that stops fitting. The live
+script is named for the one measured page, `/`, so it runs on no other path
+of the site.
 
 ## 11. Live subject: the draftkings.com signed-out bet slip
 
