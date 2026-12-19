@@ -167,10 +167,18 @@ Rules live in a rules file (`../rules/*.rules.json`), not in this directory.
      is, and so is `Harbor` split across two inline elements. Visible text
      skips anything `hidden`, `aria-hidden`, or not displayed, takes an
      image's `alt` and a child's own `aria-label`, and counts only words with
-     a letter or a digit: a glyph such as `×` or `▾` is not a label. A
-     control that shows no text, such as an icon, passes; but a control that
-     showed text when the rule named it and shows none later (emptied, or a
-     lock icon in place of a price) is `drift`. A role that is not named from
+     a letter or a digit: a glyph such as `×` or `▾` is not a label. A lone
+     sign (`+`, `-`, `−`, `±`) is part of the number after it, even in
+     another element: `<span>+</span><span>110</span>` reads as `+110`, so
+     a sign that flips at the same number is `drift`. The name is read the
+     same way, so a ` - ` written as a separator before a number in a name
+     joins that number. A control that shows
+     no text, such as an icon, passes. The core remembers, per node, the text
+     the name was last accepted against: a control that later shows less
+     than that (emptied, a lock icon in place of a price, or the price span
+     of `Harbor City 2.10` removed while the team stays) is `drift`. Text
+     that grows and that the name still holds is accepted, and the name is
+     then held to that. A role that is not named from
      its content (`dialog`, `region`, `group`, `list`, `alert`, `status`)
      and a form field are not checked. **For anything that changes, such as a
      price, use `aria-labelledby` and point it at the elements that show the
@@ -219,8 +227,12 @@ remainder (`/event/:id`, `/event/*`). Nothing else is accepted.
 
 A rule never overwrites what the author wrote. An attribute the author
 already set to exactly the patch's value is no conflict: the core does not
-write it, does not restore it, and does not remove it on revert, and if the
-author later changes it the rule steps back with `author-semantics`. A `div`
+write it, does not restore it, and does not remove it on revert. If the
+author later changes or removes it, the rule steps back with
+`author-semantics` and is evaluated again in the same pass: a control the
+author left bare is repaired at once, now with that attribute written as the
+core's (`reverted`, `skipped`, then `applied`), and one the author still owns
+stays skipped. A `div`
 the author made focusable with `tabindex="0"` and nothing else is repaired
 without `override`. The whole rule is skipped, and reports `skipped` with
 reason `author-semantics`, if any of these holds for any match:
@@ -340,6 +352,14 @@ with exactly the rule's values (a bound state may hold either value); and the
 patch includes a literal `aria-label` or `aria-labelledby`, because a bare
 `role="button" tabindex="0"` is also what an author's own fix looks like. It
 is then reported as `applied` and reverted like a node the core patched.
+The place a patched node leaves is kept from the evaluation that first sees
+the node gone until the rule is next applied, or until the document is
+unloaded. A loading state in between, or any other hold, and a history
+navigation out of the rule's scope and back do not drop it, so a copy put
+back after a loading state, or when a cached view is restored, is taken
+over. Once the rule has been applied again, to a new node in that place or
+anywhere else, a copy that comes later is the author's. Each place is used
+once.
 Otherwise it is the author's and the rule is skipped with `author-semantics`.
 The core never removes an attribute from a node it did not write to: a second
 node carrying the patch beside a patched one is a count mismatch like any
@@ -505,8 +525,9 @@ event schema, and `src/entry.ts`, the composition root, imports the adapters.
   one run: `Yankees +110` is not in `Yankees moneyline, +110`, a comma
   between two visible fragments (`Harbor City` and `2.10` against `Harbor
   City, 2.10`) breaks the run, and a typographic minus is not a hyphen. The
-  memory of a control that showed text is kept per node: a new node that the
-  page renders empty in its place is a new control, and passes.
+  memory of the text a control showed is kept per node: a new node that the
+  page renders empty, or with less text, in its place is a new control, and
+  passes.
 - **Synthetic clicks.** Keyboard activation calls `click()`, which the page
   sees as an untrusted event. A page that ignores untrusted clicks will not
   respond to it. The click comes one task after the key, not inside the key
@@ -524,3 +545,15 @@ event schema, and `src/entry.ts`, the composition root, imports the adapters.
   kinds other than `applied` to spend in one document. When they are spent
   it is stopped and its patch taken back, so it never acts with nothing
   reported.
+- **Space can still scroll.** The core cancels a Space `keydown` from a
+  listener on the window, last on its path. When an ancestor of the control
+  stops the `keydown` from propagating, the core never sees it there: the
+  page scrolls, and the control is still activated once at the `keyup`.
+- **A binding that can never change still loads.** A state bound to a
+  selector that can never match or never changes (`#never`, `head`,
+  `html:root`) is accepted by the loader and applied, and the state it writes
+  never changes. Check each binding's selector against the page.
+- **The document's `budget` event repeats.** While the page keeps asking for
+  more than 20 evaluations a second, the `skipped` event with reason `budget`
+  and no `ruleId` is sent again each time the deferred evaluation finds the
+  page still over the budget, up to about once a second.

@@ -1526,19 +1526,26 @@ test('core: a name must hold the visible text on its own word boundaries', async
 
 // D-011 M3. Five ordinary re-renders used to stop a truthful rule for the
 // document, and after 256 events a real drift was acted on and not reported.
-test('core: a control the page re-renders as a new node, however often, is repaired every time', async () => {
+// D-013 N8: each loading state costs two events other than `applied`
+// (`reverted` and `drift`), so the documented cap is reached at the 128th.
+test('core: a control re-rendered as a new node through a loading state is repaired every time until 256 other events are spent', async () => {
   const bare = { patch: { role: 'button', tabindex: '0', keyboardActivation: true } };
   const dom = await page('<main id="m"><div data-testid="odds-home">2.10</div></main>');
   const doc = dom.window.document;
   const { log, settle } = run(dom.window, compile(oddsRule(bare)), { maxEvaluationsPerSecond: 1000 });
-  for (let render = 0; render < 12; render += 1) {
+  let firstMissed = 0;
+  for (let render = 1; render <= 130; render += 1) {
     target(doc, '#m').innerHTML = '<p>Loading</p>';
     await settle();
     target(doc, '#m').innerHTML = '<div data-testid="odds-home">2.10</div>';
     await settle();
+    if (firstMissed === 0 && target(doc).getAttribute('role') !== 'button') firstMissed = render;
   }
-  assert.equal(target(doc).getAttribute('role'), 'button', 'the newest node is repaired');
-  assert.equal(log.events.filter((event) => event.reason === 'budget').length, 0);
+  assert.equal(firstMissed, 128, 'repaired after each of the first 127 loading states, none of them a flap');
+  assert.equal(log.of('applied').length, 128);
+  const budget = log.events.filter((event) => event.reason === 'budget');
+  assert.equal(budget.length, 1);
+  assert.deepEqual([log.events.at(-1)?.kind, log.events.at(-1)?.reason], ['skipped', 'budget'], 'the documented stop');
 });
 
 test('core: the same node flapping is counted in a ten-second window', async () => {
@@ -1714,4 +1721,232 @@ test('core: a copy of a node whose tabindex was the author’s keeps that tabind
   dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
   assert.deepEqual(log.kinds().at(-1), 'reverted');
   assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home', tabindex: '0' });
+});
+
+// D-013 N2. The slot a patched node left was kept for one evaluation only, so
+// a copy put back after a loading state read as the author's and kept the
+// patch with no key handling and no name check.
+test('core: a copy put back after a loading state, or on coming back through history, is taken over', async () => {
+  for (const label of ['after a loading state', 'after leaving the scope through history and coming back']) {
+    const dom = await page(`<div id="wrap">${CELL}</div>`);
+    const doc = dom.window.document;
+    const { log, settle } = run(dom.window, compile(oddsRule()));
+    const wrap = target(doc, '#wrap');
+    const saved = wrap.innerHTML;
+    if (label === 'after a loading state') {
+      wrap.innerHTML = '<p>Loading</p>';
+      await settle();
+      assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift'], label);
+    } else {
+      dom.window.history.pushState({}, '', '/other.html');
+      wrap.innerHTML = '<p>Other view</p>';
+      await settle();
+      assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted'], label);
+      dom.window.history.pushState({}, '', '/odds-cell.html');
+    }
+    wrap.innerHTML = saved;
+    await settle();
+    const copy = target(doc);
+    assert.equal(log.kinds().at(-1), 'applied', label);
+    // Taken over: its name is checked again, and taken back when it no
+    // longer fits.
+    (copy.firstChild as Text).data = '1.45';
+    await settle();
+    assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home' }, label);
+    assert.deepEqual(log.kinds().slice(-2), ['reverted', 'drift'], label);
+  }
+});
+
+test('core: the slot a patched node left is dropped once the rule is applied again', async () => {
+  const dom = await page(`<div id="wrap">${CELL}</div><div id="other"></div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const wrap = target(doc, '#wrap');
+  const saved = wrap.innerHTML;
+  wrap.innerHTML = '<p>Loading</p>';
+  target(doc, '#other').innerHTML = CELL;
+  await settle();
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'applied'], 'applied to a new node elsewhere');
+  target(doc, '#other').innerHTML = '';
+  wrap.innerHTML = saved;
+  await settle();
+  assert.deepEqual(log.kinds().slice(3), ['skipped']);
+  assert.equal(log.events[3].reason, 'author-semantics');
+});
+
+// D-013 N8. Conditions of a takeover that no test held.
+test('core: a copy is not taken over while the node it would replace is still in the document', async () => {
+  {
+    // The patched node stops matching but stays; a copy of it comes in.
+    const dom = await page(`<div id="wrap">${CELL}</div>`);
+    const doc = dom.window.document;
+    const { log, settle } = run(dom.window, compile(oddsRule()));
+    const original = target(doc);
+    const copy = original.cloneNode(true) as Element;
+    original.removeAttribute('data-testid');
+    target(doc, '#wrap').append(copy);
+    await settle();
+    assert.deepEqual(log.kinds(), ['ready', 'applied', 'skipped']);
+    assert.equal(log.events[2].reason, 'author-semantics');
+  }
+  {
+    // The patched node left, then came back elsewhere as a copy of it came in
+    // where it had been.
+    const dom = await page(`<div id="wrap">${CELL}</div><div id="other"></div>`);
+    const doc = dom.window.document;
+    const { log, settle } = run(dom.window, compile(oddsRule()));
+    const original = target(doc);
+    const copy = original.cloneNode(true) as Element;
+    original.remove();
+    await settle();
+    assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
+    original.removeAttribute('data-testid');
+    target(doc, '#other').append(original);
+    target(doc, '#wrap').append(copy);
+    await settle();
+    assert.deepEqual(log.kinds().slice(4), ['skipped']);
+    assert.equal(log.events[4].reason, 'author-semantics');
+  }
+});
+
+test('core: each slot a patched node left is used once', async () => {
+  const dom = await page(`<div id="wrap">${CELL}</div><div id="other">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule({ expectedMatches: 2 })));
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  const original = target(doc, '#wrap > div');
+  const first = original.cloneNode(true) as Element;
+  const second = original.cloneNode(true) as Element;
+  // Both patched nodes leave; two copies of one come in where it was.
+  original.remove();
+  target(doc, '#other').replaceChildren();
+  target(doc, '#wrap').append(first, second);
+  await settle();
+  assert.deepEqual(log.kinds().slice(2), ['skipped']);
+  assert.equal(log.events[2].reason, 'author-semantics');
+});
+
+test('core: a history navigation out of scope starts the flap count again', async () => {
+  const dom = await page(`<div id="list">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()), { maxEvaluationsPerSecond: 1000 });
+  const list = target(doc, '#list');
+  const extra = doc.createElement('div');
+  extra.setAttribute('data-testid', 'odds-home');
+  const flap = async (): Promise<void> => {
+    list.append(extra);
+    await settle();
+    extra.remove();
+    await settle();
+  };
+  for (let round = 0; round < 4; round += 1) await flap();
+  dom.window.history.pushState({}, '', '/other.html');
+  dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  dom.window.history.pushState({}, '', '/odds-cell.html');
+  dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  // A fifth flap within ten seconds of the first four, but after the return.
+  await flap();
+  assert.equal(target(doc).getAttribute('role'), 'button');
+  assert.equal(log.events.filter((event) => event.reason === 'budget').length, 0);
+});
+
+// D-013 N3. A sign in a node of its own was dropped from the visible text, so
+// a sign that flipped at the same number was not seen.
+test('core: a lone sign is part of the number after it, and a sign that flips is drift', async () => {
+  const cases: [string, (cell: Element) => void, string, (cell: Element) => void][] = [
+    [
+      'a sign in its own element',
+      (cell) => (cell.innerHTML = '<span id="s">+</span><span>110</span>'),
+      'Home win, +110',
+      (cell) => ((cell.querySelector('#s') as Element).textContent = '-'),
+    ],
+    [
+      'a sign in its own text node',
+      (cell) => cell.replaceChildren('+', '110'),
+      'Home win, +110',
+      (cell) => ((cell.firstChild as Text).data = '-'),
+    ],
+    [
+      'a minus that becomes a plus',
+      (cell) => (cell.innerHTML = '<span id="s">-</span> <span>1.5</span>'),
+      'Harbor City -1.5',
+      (cell) => ((cell.querySelector('#s') as Element).textContent = '+'),
+    ],
+  ];
+  for (const [label, render, name, flip] of cases) {
+    const dom = await page(CELL);
+    const cell = target(dom.window.document);
+    render(cell);
+    const { log, settle } = run(dom.window, compile(oddsRule({ patch: { role: 'button', 'aria-label': name, tabindex: '0' } })));
+    assert.deepEqual(log.kinds(), ['ready', 'applied'], label);
+    flip(cell);
+    await settle();
+    assert.equal(cell.getAttribute('aria-label'), null, label);
+    assert.deepEqual(log.kinds().slice(2), ['reverted', 'drift'], label);
+  }
+  // A plus before a word, not a number, is still a glyph.
+  const dom = await page('<div data-testid="odds-home"><span>+</span> Add</div>');
+  const { log } = run(dom.window, compile(oddsRule({ patch: { role: 'button', 'aria-label': 'Add to bet slip', tabindex: '0' } })));
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+});
+
+// D-013 N3. Only "had text" was remembered, so a control that lost its price
+// but kept other text kept a name that still held the price.
+test('core: a control that loses part of the text its name was accepted against is drift', async () => {
+  const team = '<span>Harbor City</span> <span id="p">2.10</span>';
+  const cases: [string, string, string, (price: Element) => void][] = [
+    ['the price removed', team, 'Harbor City 2.10 to win', (price) => price.remove()],
+    ['the price turned into a lock icon', team, 'Harbor City 2.10 to win', (price) => (price.innerHTML = '<svg aria-hidden="true"></svg>')],
+    ['the price of a line removed', '<span>Over 8.5</span> <span id="p">1.91</span>', 'Over 8.5 1.91', (price) => price.remove()],
+  ];
+  for (const [label, inner, name, change] of cases) {
+    const dom = await page(`<div data-testid="odds-home">${inner}</div>`);
+    const doc = dom.window.document;
+    const { log, settle } = run(dom.window, compile(oddsRule({ patch: { role: 'button', 'aria-label': name, tabindex: '0' } })));
+    assert.deepEqual(log.kinds(), ['ready', 'applied'], label);
+    change(target(doc, '#p'));
+    await settle();
+    assert.equal(target(doc).getAttribute('aria-label'), null, label);
+    assert.deepEqual(log.kinds().slice(2), ['reverted', 'drift'], label);
+  }
+  // Text that grows within the name stays accepted, and is then what the name
+  // is held to.
+  const dom = await page('<div data-testid="odds-home"><span>Harbor City</span> <span id="p"></span></div>');
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule({ patch: { role: 'button', 'aria-label': 'Harbor City 2.10 to win', tabindex: '0' } })));
+  target(doc, '#p').textContent = '2.10';
+  await settle();
+  assert.equal(target(doc).getAttribute('aria-label'), 'Harbor City 2.10 to win');
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  target(doc, '#p').textContent = '';
+  await settle();
+  assert.deepEqual(log.kinds().slice(2), ['reverted', 'drift']);
+});
+
+// D-013 N6. When the author removed a kept attribute, the rule stepped back
+// and left the control bare until some unrelated change.
+test('core: when the author removes a kept attribute, the bare control is repaired in the same pass', async () => {
+  const dom = await page('<div id="wrap"><div data-testid="odds-home" tabindex="0">2.10</div></div>');
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const cell = target(doc);
+  assert.deepEqual(log.events[1].attrs, ['role', 'aria-label']);
+  cell.removeAttribute('tabindex');
+  await settle();
+  assert.deepEqual(attributes(cell), { 'data-testid': 'odds-home', ...PATCHED });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'skipped', 'applied']);
+  assert.deepEqual(log.events[4].attrs, ['role', 'aria-label', 'tabindex']);
+  // The tabindex is now the core's, and a revert takes it back.
+  dom.window.history.pushState({}, '', '/elsewhere.html');
+  dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  assert.deepEqual(attributes(cell), { 'data-testid': 'odds-home' });
+
+  // A kept value the author changes is still the author's: one step back,
+  // and nothing more reported.
+  const roving = await page('<div data-testid="odds-home" tabindex="0">2.10</div>');
+  const second = run(roving.window, compile(oddsRule()));
+  target(roving.window.document).setAttribute('tabindex', '-1');
+  await second.settle();
+  assert.deepEqual(second.log.kinds(), ['ready', 'applied', 'reverted', 'skipped']);
+  assert.deepEqual(attributes(target(roving.window.document)), { 'data-testid': 'odds-home', tabindex: '-1' });
 });

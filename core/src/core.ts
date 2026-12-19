@@ -97,6 +97,10 @@ type Slot = {
   readonly kept: ReadonlySet<string>;
 };
 
+// The slot a patched node left behind, with that node: a copy is taken over
+// only while the node it would replace is out of the document.
+type Left = { readonly node: WeakRef<Element>; readonly slot: Slot };
+
 type Phase = 'new' | 'applied' | 'held' | 'frame' | 'out' | 'disabled';
 
 type RuleState = {
@@ -112,9 +116,16 @@ type RuleState = {
   reverted: WeakSet<Element>;
   // When each recent flap happened.
   flaps: number[];
-  // Controls this rule gave a literal name while they showed text. Such a
-  // control that shows no text later is drift.
-  readonly hadText: WeakSet<Element>;
+  // The slots of patched nodes that left the document. Each is kept until a
+  // copy takes it, or until the rule is next applied; a hold or a history
+  // navigation out of scope keeps it. Each was an entry of `nodes`, which
+  // gains none before the next apply, so there are never more than
+  // `expectedMatches` of them.
+  left: Left[];
+  // The visible text each control's literal name was last accepted against.
+  // A control that later shows less than that (a price removed, a lock icon
+  // in its place, emptied) is drift.
+  readonly accepted: WeakMap<Element, string>;
   // Events sent for this rule in this document: `applied` events, and every
   // other kind, each against its own cap.
   applied: number;
@@ -231,7 +242,8 @@ export function startCore(options: CoreOptions): Core {
     nodes: new Map<WeakRef<Element>, Slot>(),
     reverted: new WeakSet<Element>(),
     flaps: [],
-    hadText: new WeakSet<Element>(),
+    left: [],
+    accepted: new WeakMap<Element, string>(),
     applied: 0,
     others: 0,
     exhausted: false,
@@ -570,11 +582,13 @@ export function startCore(options: CoreOptions): Core {
   };
 
   // Takes back everything the rule wrote. A node taken back by `hold` is
-  // remembered, so that patching the same node again counts as a flap.
+  // remembered, so that patching the same node again counts as a flap. A node
+  // that has left the document leaves its slot behind.
   const revertRule = (state: RuleState, remember = false): string[] => {
     const removed = new Set<string>();
-    for (const reference of state.nodes.keys()) {
+    for (const [reference, slot] of state.nodes) {
       const element = reference.deref();
+      if (element === undefined || !element.isConnected) state.left.push({ node: reference, slot });
       if (element === undefined) continue;
       revertNode(state.rule.id, element, removed);
       if (remember) state.reverted.add(element);
@@ -593,19 +607,20 @@ export function startCore(options: CoreOptions): Core {
       return typeof rule.patch[name as keyof Rule['patch']] !== 'string' && (now === 'true' || now === 'false');
     });
 
-  // The slot of a patched node that has left the document, of the same kind
+  // The slot of a patched node that is out of the document, of the same kind
   // and under the same parent as `element`, or null. Such a node may be taken
   // over as a copy the page put in its place. Each slot is used once.
-  const takeSlot = (element: Element, gone: Slot[]): Slot | null => {
+  const takeSlot = (element: Element, left: Left[]): Slot | null => {
     const parent = element.parentNode;
-    const index = gone.findIndex(
-      (slot) =>
+    const index = left.findIndex(
+      ({ node, slot }) =>
+        node.deref()?.isConnected !== true &&
         slot.localName === element.localName &&
         slot.namespace === element.namespaceURI &&
         parent !== null &&
         slot.parent?.deref() === parent,
     );
-    return index === -1 ? null : (gone.splice(index, 1)[0] as Slot);
+    return index === -1 ? null : (left.splice(index, 1)[0] as Left).slot;
   };
 
   // Stops a rule for the rest of this document.
@@ -646,8 +661,8 @@ export function startCore(options: CoreOptions): Core {
   // What the patch declares must be true of every match: at apply, and on
   // every later evaluation, because the page goes on changing under it.
   // `shown` collects the controls a literal name is held to that show text
-  // now.
-  const misfit = (state: RuleState, matched: readonly Element[], shown: Element[]): Misfit | null => {
+  // now, with that text.
+  const misfit = (state: RuleState, matched: readonly Element[], shown: [Element, string][]): Misfit | null => {
     const rule = state.rule;
     const patch = rule.patch;
     // The rule says the element is already a control. A name or a state on an
@@ -670,23 +685,24 @@ export function startCore(options: CoreOptions): Core {
     if (dangling.length > 0) return { kind: 'drift', cause: `references:${dangling.join(',')}`, attrs: dangling };
     // A literal name was reviewed against the text the control showed then.
     // It must contain what the control shows now, on the name's own word
-    // boundaries. A control that showed text when the rule named it and shows
-    // none now (emptied, or a lock icon in place of the price) is no longer
-    // the control that was reviewed.
+    // boundaries. A control that shows less than the text its name was last
+    // accepted against (emptied, a price removed or turned into a lock icon
+    // while the rest stays) is no longer the control that was reviewed.
     const label = patch['aria-label'];
     if (label !== undefined) {
       for (const element of matched) {
         if (!nameFollowsContent(element, patch.role ?? currentRole(element))) continue;
         const text = shownText(element, win, label.length);
-        const fits = text !== null && nameContainsShown(label, text) && (text !== '' || !state.hadText.has(element));
+        const before = state.accepted.get(element) ?? '';
+        const fits = text !== null && nameContainsShown(label, text) && text.includes(before);
         if (!fits) return { kind: 'drift', cause: 'name', attrs: ['aria-label'] };
-        if (text !== '') shown.push(element);
+        if (text !== '') shown.push([element, text]);
       }
     }
     return null;
   };
 
-  const evaluateRule = (state: RuleState, context: DocumentContext | null): void => {
+  const evaluateRule = (state: RuleState, context: DocumentContext | null, again = false): void => {
     if (state.phase === 'disabled') return;
     const rule = state.rule;
 
@@ -728,12 +744,11 @@ export function startCore(options: CoreOptions): Core {
     // A node this rule patched earlier that no longer matches is restored.
     // One that has left the document leaves its slot behind.
     const current = new Set(matched);
-    const gone: Slot[] = [];
     for (const [reference, slot] of Array.from(state.nodes)) {
       const element = reference.deref();
       if (element !== undefined && current.has(element)) continue;
       state.nodes.delete(reference);
-      if (element === undefined || !element.isConnected) gone.push(slot);
+      if (element === undefined || !element.isConnected) state.left.push({ node: reference, slot });
       if (element !== undefined) {
         revertNode(rule.id, element, new Set());
         state.reverted.add(element);
@@ -746,6 +761,7 @@ export function startCore(options: CoreOptions): Core {
       typeof rule.patch['aria-label'] === 'string' || typeof rule.patch['aria-labelledby'] === 'string';
     let conflict = false;
     let gaveUp = false;
+    let keptMoved = false;
     const adopted = new Map<Element, Slot>();
     for (const element of matched) {
       const record = recordFor(element, rule.id);
@@ -762,7 +778,7 @@ export function startCore(options: CoreOptions): Core {
           // after it left, is taken over: its attributes are the core's own.
           // Anything else that already carries the whole patch is the
           // author's.
-          const slot = namesControl ? takeSlot(element, gone) : null;
+          const slot = namesControl ? takeSlot(element, state.left) : null;
           if (slot !== null) adopted.set(element, slot);
           else conflict = true;
         } else if (!rule.override && hasAuthorSemantics(element, rule.patch, sameAsPatch(element, desired))) {
@@ -779,7 +795,10 @@ export function startCore(options: CoreOptions): Core {
         // An attribute the author had set to the patch's value is the
         // author's: when it changes, the rule steps back.
         for (const [name, wanted] of desired) {
-          if (record.kept.has(name) && element.getAttribute(name) !== wanted) conflict = true;
+          if (record.kept.has(name) && element.getAttribute(name) !== wanted) {
+            conflict = true;
+            keptMoved = true;
+          }
         }
         if (lost && record.restores >= MAX_RESTORES) gaveUp = true;
       }
@@ -788,10 +807,15 @@ export function startCore(options: CoreOptions): Core {
     if (conflict || gaveUp) {
       hold(state, 'skipped', 'author-semantics', 'author', { matchCount: count });
       if (gaveUp) state.phase = 'disabled';
+      // The rule has stepped back from every node. When that was for a kept
+      // attribute the author removed or changed, it is evaluated once more in
+      // this pass: a control left bare is repaired now, and one the author
+      // still owns stays skipped with nothing more reported.
+      else if (keptMoved && !again) evaluateRule(state, context, true);
       return;
     }
 
-    const shown: Element[] = [];
+    const shown: [Element, string][] = [];
     const unfit = misfit(state, matched, shown);
     if (unfit !== null) {
       const fields = unfit.attrs === undefined ? { matchCount: count } : { matchCount: count, attrs: unfit.attrs };
@@ -902,7 +926,8 @@ export function startCore(options: CoreOptions): Core {
     }
     state.phase = 'applied';
     state.cause = '';
-    for (const element of shown) state.hadText.add(element);
+    state.left = [];
+    for (const [element, text] of shown) state.accepted.set(element, text);
   };
 
   const scheduleFromMutation = (): void => {

@@ -449,8 +449,26 @@ export function supportsPatchStates(element: Element, patch: Patch): boolean {
 const SAYS_SOMETHING = /[\p{L}\p{N}]/u;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/gu;
 
-function words(text: string): string[] {
-  return text.split(/\s+/).filter((word) => SAYS_SOMETHING.test(word));
+// A sign standing alone is part of the number after it: "+ 110", and "+" and
+// "110" in two nodes, read as "+110", so a sign that flips is seen.
+// Plus, hyphen-minus, minus sign (U+2212), plus-minus (U+00B1).
+const LONE_SIGN = /^[+\-\u2212\u00b1]$/u;
+const STARTS_NUMBER = /^\.?\p{N}/u;
+
+// The words of `text` that say something. `sign` carries a lone sign from one
+// call to the next, for a sign and its number in two nodes.
+function words(text: string, sign = { pending: '' }): string[] {
+  const found: string[] = [];
+  for (const token of text.split(/\s+/)) {
+    if (token === '') continue;
+    if (LONE_SIGN.test(token)) {
+      sign.pending = token;
+      continue;
+    }
+    if (SAYS_SOMETHING.test(token)) found.push(STARTS_NUMBER.test(token) ? sign.pending + token : token);
+    sign.pending = '';
+  }
+  return found;
 }
 
 function skipsText(element: Element, win: any): boolean {
@@ -484,7 +502,8 @@ export function nameFollowsContent(element: Element, role: string | null): boole
 }
 
 // The text the element shows, lower case, with no white space, made of the
-// words that have a letter or a digit; '' when it shows none. Hidden,
+// words that have a letter or a digit, a lone sign joined to the number after
+// it, even in another node; '' when it shows none. Hidden,
 // `aria-hidden`, and not-displayed elements are skipped, an image gives its
 // `alt`, and an element with its own `aria-label` gives that label in place of
 // its content. Null when the walk passes `limit` characters or the node limit:
@@ -492,8 +511,9 @@ export function nameFollowsContent(element: Element, role: string | null): boole
 export function shownText(element: Element, win: any, limit: number): string | null {
   let shown = '';
   let visited = 0;
+  const sign = { pending: '' };
   const add = (text: string): boolean => {
-    for (const word of words(text)) shown += word.toLowerCase();
+    for (const word of words(text, sign)) shown += word.toLowerCase();
     return shown.length <= limit;
   };
   const collect = (node: Node): boolean => {
