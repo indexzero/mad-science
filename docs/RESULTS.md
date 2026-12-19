@@ -245,6 +245,33 @@ longer declared: neither is needed to add one selection, look at the slip,
 and remove it. No live action has been taken, and the probe refuses all live
 input until the fixture matrices have been run again with it.
 
+## The first live action
+
+2026-12-19, Safari 27.2, the signed-out page at `/`, the development
+extension on, by the owner's instruction to run although no review has
+cleared the action policy since its second rebuild. One run of
+`scripts/live-subject.mjs`.
+
+| Step | Result |
+|---|---|
+| Observe | live, path `/`, clear, signed out |
+| Judge | 116 controls allowed for add-selection |
+| Locate the first control of the declared class | a checkbox-role toggle, not checked |
+| AXPress, add-selection | effect observed |
+| Capture of the slip holding one selection | stored; signed out; condition `unexpected`, `undeclared-text-field` |
+| AXPress, remove-selection | not sent: `stopped:page-condition` |
+| Disarm | 1 action taken |
+
+The stop is the policy working. The slip with a selection shows one text
+field (role `AXTextField`, class `betslip-wager-box__input`), and the policy
+file declares none, so the page no longer read as clear and nothing further
+was sent. The pointer and the keyboard were not reached, and no run was made
+in Chrome. One selection was left in the signed-out slip. No evidence record
+(`evidence.json`) was written, because the run did not complete.
+
+Stored under the ignored `var/`: `var/live/draftkings/safari/populated-slip.json`,
+`var/live/draftkings/safari/run-2026-12-19T05-45-45-335Z.json`.
+
 ## The second review of the action policy
 
 A fresh reviewer reran every input of the first review against the rebuilt
