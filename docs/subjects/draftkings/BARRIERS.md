@@ -81,6 +81,32 @@ price controls of the card carousel (B6) are not declared: each sits in a
 promotional card, and they are left until the slip has been observed holding
 a selection.
 
+## The repair, measured on the page
+
+The site script `userscripts/sportsbook.draftkings.com%2f.js` was run against
+the live signed-out page in the development shell on 2026-12-19, read-only:
+the page was loaded twice, once with user scripts off and once with them on,
+and captured through the accessibility API each time. Nothing was pressed.
+
+| | Script off | Script on |
+|---|---|---|
+| Main odds toggles (B1) | 120 | 120 |
+| Named by price alone | 120 | 0 |
+| Named side, market, then the control's own text | 0 | 120 |
+| Distinct names | 110 | 120 |
+| Names that end with exactly the name the control had before | n/a | 120 of 120 |
+| Sides (row headers), each on exactly three controls | n/a | 40 |
+| Markets (column headers), each on exactly forty controls | n/a | 3 |
+| Events whose six controls read one side three times, the other side three times, and the three markets twice | n/a | 20 of 20 |
+| Page condition; signed out | clear; yes | clear; yes |
+
+Evidence: `var/live/draftkings/shell/01-before.json` and
+`var/live/draftkings/shell/02-with-site-script.json`. This is the WebKit
+engine in the shell. The same script has not yet been measured in Safari or
+Chrome, where it runs through the extension. B2 (no table structure) is
+answered by the names, not by adding structure; B5 and B6 are not repaired
+yet.
+
 ## Main site home, `https://www.draftkings.com/`
 
 804 nodes; 217 interactive; 98 without an accessible name.

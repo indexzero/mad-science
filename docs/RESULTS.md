@@ -170,6 +170,12 @@ cannot be clicked through its SwiftUI container, so its checks act through
 The repaired pages have not been checked in Safari or Chrome yet: that needs
 the extension loaded in each.
 
+The live subject's site script was also run in the shell against the real
+signed-out page, read-only: with it on, all 120 main odds toggles are named
+side, market, and price, where before all 120 were named by price alone
+(`docs/subjects/draftkings/BARRIERS.md`, "The repair, measured on the
+page"; `var/live/draftkings/shell/`).
+
 ## Target guards
 
 `node scripts/matrix.mjs --browser <b> --channels guards` sets up each way a
