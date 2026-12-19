@@ -12,6 +12,8 @@ enum ProbeError: Error, CustomStringConvertible {
     case pin(PinFailure)
     case stopped(String)
     case condition(String)
+    /// The run state cannot be read, parsed, or written, or was never armed.
+    case state(String)
     case failed(String)
 
     var description: String {
@@ -23,6 +25,7 @@ enum ProbeError: Error, CustomStringConvertible {
         case .pin(let failure): return "target-invalid: \(failure.rawValue)"
         case .stopped(let text): return "stopped: \(text)"
         case .condition(let text): return "page-condition: \(text)"
+        case .state(let text): return "run-state: \(text)"
         case .failed(let text): return "failed: \(text)"
         }
     }
@@ -37,6 +40,7 @@ enum ProbeError: Error, CustomStringConvertible {
         case .pin: return "target-invalid"
         case .stopped: return "stopped"
         case .condition: return "page-condition"
+        case .state: return "run-state"
         case .failed: return "failed"
         }
     }
@@ -53,13 +57,15 @@ enum SafeInput {
     static let stopFlags: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
 
     /// Holding Control, Option, and Command together stops the run. So does a
-    /// file named `STOP` in the probe's state directory.
-    static func emergencyStop(stateDirectory: URL) -> String? {
+    /// file named `STOP` in any of the given state directories; the caller
+    /// always includes the fixed one under the repository root.
+    static func emergencyStop(stateDirectories: [URL]) -> String? {
         if CGEventSource.flagsState(.hidSystemState).isSuperset(of: stopFlags) {
             return "Control+Option+Command is held"
         }
-        if FileManager.default.fileExists(atPath: stateDirectory.appendingPathComponent("STOP").path) {
-            return "a STOP file is present"
+        for directory in stateDirectories
+        where FileManager.default.fileExists(atPath: directory.appendingPathComponent("STOP").path) {
+            return "a STOP file is present at \(directory.appendingPathComponent("STOP").path)"
         }
         return nil
     }

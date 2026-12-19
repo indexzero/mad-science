@@ -1,4 +1,5 @@
 import A11yProbeKit
+import Accessibility
 import AppKit
 import ApplicationServices
 import AXorcist
@@ -40,8 +41,35 @@ enum AXBridge {
         "AXValue", "AXPlaceholderValue", "AXDOMIdentifier", "AXDOMClassList",
         "AXEnabled", "AXFocused", "AXSelected", "AXExpanded", "AXRequired", "AXInvalid",
         "AXARIALive", "AXPosition", "AXSize", "AXURL", "AXChildren",
-        "AXMenuItemCmdChar", "AXMenuItemCmdModifiers",
+        "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXCustomContent",
     ]
+
+    /// The text a browser attaches to an element as its description.
+    ///
+    /// Safari and Chrome both expose `aria-describedby` and `aria-description`
+    /// as custom content labelled "description", an archived array, and
+    /// leave `AXHelp` empty.
+    static func descriptionText(_ value: Any?) -> String? {
+        guard let data = value as? Data,
+              let decoded = try? NSKeyedUnarchiver.unarchivedObject(
+                  ofClasses: [NSArray.self, AXCustomContent.self], from: data),
+              let items = decoded as? [AXCustomContent]
+        else { return nil }
+        let texts = items.filter { $0.label.lowercased() == "description" }.map(\.value).filter { !$0.isEmpty }
+        return texts.isEmpty ? nil : texts.joined(separator: " ")
+    }
+
+    /// True for a child of a table that only lists cells the rows already
+    /// hold: a column, or the header group. macOS exposes every cell of a
+    /// table under its row, again under its column, and the header cells a
+    /// third time. They are the same elements.
+    static func repeatsTableCells(_ child: AXUIElement) -> Bool {
+        let role = copy(child, "AXRole") as? String
+        if role == "AXColumn" { return true }
+        guard role == "AXGroup" else { return false }
+        let inner = children(child)
+        return !inner.isEmpty && inner.allSatisfy { (copy($0, "AXRole") as? String) == "AXCell" }
+    }
 
     // MARK: Raw reads
 
@@ -66,22 +94,43 @@ enum AXBridge {
         elements(copy(element, "AXChildren"))
     }
 
-    static func readMany(_ element: AXUIElement, _ names: [String]) -> [String: Any] {
+    /// One round trip's attributes, and which of them came back as an
+    /// error. `failed` is true when the whole call failed: nothing about the
+    /// node is known.
+    struct Read {
+        var values: [String: Any] = [:]
+        var errors: [String: AXError] = [:]
+        var failed = false
+
+        subscript(name: String) -> Any? { values[name] }
+
+        /// The children could not be read: the node may have more than the
+        /// capture shows. An element that does not have children at all
+        /// says so with "attribute unsupported", which is not a failure.
+        var childrenUnreadable: Bool {
+            if failed { return true }
+            guard let error = errors["AXChildren"] else { return false }
+            return error != .attributeUnsupported
+        }
+    }
+
+    static func readMany(_ element: AXUIElement, _ names: [String]) -> Read {
         var values: CFArray?
         let error = AXUIElementCopyMultipleAttributeValues(
             element, names as CFArray, AXCopyMultipleAttributeOptions(), &values)
         guard error == .success, let list = values as? [AnyObject], list.count == names.count else {
-            return [:]
+            return Read(failed: true)
         }
-        var result: [String: Any] = [:]
+        var result = Read()
         for (name, item) in zip(names, list) {
             if item is NSNull { continue }
-            if CFGetTypeID(item) == AXValueGetTypeID(),
-               AXValueGetType(item as! AXValue) == .axError
-            {
+            if CFGetTypeID(item) == AXValueGetTypeID(), AXValueGetType(item as! AXValue) == .axError {
+                var code = AXError.failure
+                _ = AXValueGetValue(item as! AXValue, .axError, &code)
+                result.errors[name] = code
                 continue
             }
-            result[name] = item
+            result.values[name] = item
         }
         return result
     }
@@ -252,7 +301,15 @@ enum AXBridge {
         budget -= 1
         stats.nodes += 1
         let attributes = readMany(element, nodeAttributes)
-        var node = self.node(from: attributes, element: element, includeValues: options.includeValues)
+        var node = self.node(from: attributes.values, element: element, includeValues: options.includeValues)
+        // A node that could not be read, or whose children could not be,
+        // is marked cut off: a check that fails closed on a cut capture
+        // then sees it.
+        if attributes.childrenUnreadable {
+            node.truncated = true
+            stats.truncated = true
+            return node
+        }
 
         let childElements = elements(attributes["AXChildren"])
         guard !childElements.isEmpty else { return node }
@@ -267,6 +324,18 @@ enum AXBridge {
                 stats.truncated = true
                 break
             }
+            if node.role == "AXTable", repeatsTableCells(child) {
+                // Kept as a node, so child indexes still line up and the
+                // table still shows its columns; not descended into, so no
+                // cell is captured twice.
+                budget -= 1
+                stats.nodes += 1
+                let read = readMany(child, nodeAttributes)
+                var column = self.node(from: read.values, element: child, includeValues: options.includeValues)
+                if read.failed { column.truncated = true }
+                node.children.append(column)
+                continue
+            }
             node.children.append(
                 walk(child, depth: depth + 1, options: options, budget: &budget, deadline: deadline, stats: &stats))
         }
@@ -280,7 +349,7 @@ enum AXBridge {
         node.roleDescription = text(attributes["AXRoleDescription"])
         node.title = text(attributes["AXTitle"])
         node.label = text(attributes["AXDescription"])
-        node.help = text(attributes["AXHelp"])
+        node.help = text(attributes["AXHelp"]) ?? descriptionText(attributes["AXCustomContent"])
         node.placeholder = text(attributes["AXPlaceholderValue"])
         node.domIdentifier = text(attributes["AXDOMIdentifier"])
         node.domClasses = attributes["AXDOMClassList"] as? [String]
@@ -338,9 +407,10 @@ enum AXBridge {
 
     /// One node, read fresh, with no children. Used to re-check a control
     /// immediately before acting on it.
-    static func snapshot(_ element: AXUIElement) -> AXNode {
+    static func snapshot(_ element: AXUIElement, includeValues: Bool = false) -> AXNode {
         let attributes = readMany(element, nodeAttributes)
-        var node = self.node(from: attributes, element: element, includeValues: false)
+        var node = self.node(from: attributes.values, element: element, includeValues: includeValues)
+        if attributes.childrenUnreadable { node.truncated = true }
         // Keep one level of static text so an unlabelled control's visible
         // text is still seen by the policy.
         var budget = 40
@@ -417,6 +487,30 @@ enum AXBridge {
               let element
         else { return nil }
         return pid(of: element)
+    }
+
+    /// An element's frame on screen, read fresh.
+    static func frame(of element: AXUIElement) -> AXNode.Frame? {
+        frame(position: copy(element, "AXPosition"), size: copy(element, "AXSize"))
+    }
+
+    /// What the pinned application has at a point, and each ancestor above
+    /// it, bounded: for each, whether it is `target`. Nil when the
+    /// application reports nothing there.
+    static func hitChain(app: AXUIElement, x: Double, y: Double, target: AXUIElement) -> [Bool]? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(x), Float(y), &hit) == .success, let hit else { return nil }
+        var chain: [Bool] = []
+        var current: AXUIElement? = hit
+        for _ in 0..<PointerCheck.ancestorBound {
+            guard let element = current else { break }
+            let isTarget = CFEqual(element, target)
+            chain.append(isTarget)
+            if isTarget { break }
+            guard let parent = copy(element, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+            current = (parent as! AXUIElement)
+        }
+        return chain
     }
 
     static func hasSheet(_ window: AXUIElement) -> Bool {

@@ -1,0 +1,161 @@
+{
+  "browser": "chrome",
+  "bundleID": "com.google.Chrome",
+  "variant": "native",
+  "channels": [
+    "ax-press",
+    "pointer",
+    "keyboard-space",
+    "keyboard-return"
+  ],
+  "rows": [
+    {
+      "fixture": "fixture-odds-cell",
+      "channel": "ax-press",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-odds-cell",
+      "channel": "pointer",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-odds-cell",
+      "channel": "keyboard-space",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-odds-cell",
+      "channel": "keyboard-return",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-remove-icon",
+      "channel": "ax-press",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-remove-icon",
+      "channel": "pointer",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-remove-icon",
+      "channel": "keyboard-space",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-remove-icon",
+      "channel": "keyboard-return",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-promo-close",
+      "channel": "ax-press",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-promo-close",
+      "channel": "pointer",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-promo-close",
+      "channel": "keyboard-space",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-promo-close",
+      "channel": "keyboard-return",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-market-disclosure",
+      "channel": "ax-press",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-market-disclosure",
+      "channel": "pointer",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-market-disclosure",
+      "channel": "keyboard-space",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-market-disclosure",
+      "channel": "keyboard-return",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-singles",
+      "channel": "ax-press",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-singles",
+      "channel": "pointer",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-singles",
+      "channel": "keyboard-space",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-singles",
+      "channel": "keyboard-return",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-parlay",
+      "channel": "ax-press",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-parlay",
+      "channel": "pointer",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-parlay",
+      "channel": "keyboard-space",
+      "pass": true,
+      "outcome": "effect"
+    },
+    {
+      "fixture": "fixture-slip-tabs-parlay",
+      "channel": "keyboard-return",
+      "pass": true,
+      "outcome": "effect"
+    }
+  ],
+  "passed": true,
+  "allRowsOk": true,
+  "fullRun": true,
+  "divergences": []
+}

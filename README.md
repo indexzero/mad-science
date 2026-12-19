@@ -229,8 +229,9 @@ create `var/probe-state/STOP`.
 A loopback origin is a local fixture. Any other origin is a live site, and
 there the probe does nothing without a reviewed policy file for that exact
 origin, `rules/subjects/<host>.policy.json`. The file declares how a
-signed-out page is recognised, which DOM classes each action class may act
-on, and the exact paths. A control passes only when it is one of those and
+signed-out page is recognised (a marker and every control its banner may
+hold), which DOM classes each action class may act on, which pop-ups may be
+closed and by which control, and the exact paths. A control passes only when it is one of those and
 is in the state the action expects; anything that reads as a log-in,
 payment, identity, consent, or bet-placing control is refused under every
 action class.
@@ -276,8 +277,23 @@ page text.
   never a log-in, payment, or bet-placing control. If a site challenges or
   blocks a browser, or shows a dialog that asks for a log-in, an age, a
   location, or a payment, the run stops there and the dialog is left for a
-  person. A sales or cookie pop-up is not a block: the probe may close it
-  through its own close control and never through an accept control.
+  person. A sales or cookie pop-up is not a block, and is never recorded as
+  one. The probe closes one only when the site's reviewed policy file names
+  it and its close control, and never through an accept control; one the
+  policy does not name stops the action, is reported by its structure, and
+  can then be reviewed and named.
+- On a live site anything the reviewed page did not have stops the action:
+  a bot-check, access, location, or rate wording anywhere on the page, a
+  password or other undeclared field, an undeclared frame. A pointer click is
+  sent only after a hit test shows the control itself is under the pointer.
+- A modal pop-up that is already up before the probe has verified the page
+  signed out (at `arm`, or by an earlier action on the same origin and path
+  within the last ten minutes) ends the run: the probe cannot see the
+  signed-out marker behind it and will not close it. A person closes it, and
+  the run is armed again.
+- The probe reads a live site's policy, its run state, and the fixture
+  parity record from fixed places under this repository, not from flags, and
+  allows at most 12 actions per armed run and 60 a day on one site.
 - Nothing here makes a browser, or input, look like anything other than what
   it is.
 - Chrome builds its accessibility tree only once an assistive client asks,

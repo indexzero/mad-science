@@ -52,9 +52,10 @@ private let readySession = LiveSession(
 /// A subject written the way a reviewed policy file is.
 private let subject = SubjectPolicy(
     origin: "https://sportsbook.example",
-    signedOutIDs: ["header-log-in"],
-    signedOutNames: ["Log In"],
+    signedOutMarker: "header-log-in",
     signedOutLandmark: "AXLandmarkBanner",
+    bannerControlIDs: ["header-sign-up", "header-menu"],
+    bannerControlsWithoutID: ["AXLink": 1],
     classes: [
         "add-selection": ["odds-button"],
         "remove-selection": ["odds-button"],
@@ -62,6 +63,7 @@ private let subject = SubjectPolicy(
         "switch-tab": ["slip-tab"],
         "enter-stake": ["stake-input"],
     ],
+    stakeContainers: Markup(classes: ["slip-stake"]),
     paths: ["/"])
 
 private func oddsToggle(_ name: String = "+105", checked: String? = "0", classes: [String]? = ["odds-button"]) -> AXNode {
@@ -248,7 +250,10 @@ final class LiveActionPolicyTests: XCTestCase {
     func testWordsTheListDoesNotKnowAreStillNotIdentified() {
         // The refusal list is English and cannot be complete. On a live
         // subject a control passes only by its declared markup and state.
-        for name in ["Logga in", "Iniciar sesión", "New here? Start"] {
+        // (D-009 N6: "New here? Start" is now refused by name, so a phrase in
+        // another language stands in for it.)
+        XCTAssertEqual(decide(.toggleSection, button("New here? Start")), .refuse(.refusedControl))
+        for name in ["Logga in", "Iniciar sesión", "Nouveau ici ? Commencez"] {
             XCTAssertEqual(decide(.addSelection, button(name)), .refuse(.notIdentified), name)
             XCTAssertEqual(decideLive(.toggleSection, button(name)), .refuse(.classNotDeclared), name)
             XCTAssertEqual(decideLive(.addSelection, button(name)), .refuse(.classNotDeclared), name)
@@ -333,10 +338,11 @@ final class LiveActionPolicyTests: XCTestCase {
         XCTAssertEqual(decide(.enterStake, field("Stake", role: "AXComboBox")), .allow)
 
         // D-007: a bare "amount" is not a stake, and "risk" is not one either.
-        for label in ["Amount", "Amount to send", "Tip amount", "Risk", "Email", "Promo code"] {
+        for label in ["Amount", "Amount to send", "Tip amount", "Risk", "Email"] {
             XCTAssertEqual(decide(.enterStake, field(label)), .refuse(.notAStakeField), label)
         }
-        for label in ["Deposit amount", "Card amount", "Bonus code — any amount", "SSN last 4 (amount of digits: 4)", "Password"] {
+        for label in ["Deposit amount", "Card amount", "Bonus code — any amount", "SSN last 4 (amount of digits: 4)", "Password",
+                      "Promo code"] {
             XCTAssertEqual(decide(.enterStake, field(label)), .refuse(.refusedControl), label)
         }
         XCTAssertEqual(decide(.enterStake, field()), .refuse(.notAStakeField))
@@ -353,8 +359,19 @@ final class LiveActionPolicyTests: XCTestCase {
     func testACloseControlIsNamedAsOne() {
         for name in ["Close", "Close dialog", "Close offer", "Close this popup", "Dismiss", "No thanks",
                      "Not now", "Maybe later", "Decline", "Decline cookies", "Reject all",
-                     "×", "x", "X", "✕", "✖", "✗", "✘", "╳", "❌", "⨯"] {
+                     "×", "✕", "✖", "✗", "✘", "╳", "❌", "⨯",
+                     // D-009 M14: the lead word may come back, in any case.
+                     "Close (Esc)", "Close X", "Close dialog close", "CLOSE close"] {
             XCTAssertEqual(decide(.dismissOverlay, button(name)), .allow, name)
+        }
+        // D-009 N8: "X" is also the draw in a 1X2 market. A letter is a
+        // close glyph only on a control the size of an icon.
+        for name in ["x", "X"] {
+            XCTAssertEqual(decide(.dismissOverlay, button(name, frame: icon)), .allow, name)
+            XCTAssertEqual(decide(.dismissOverlay, button(name)), .refuse(.notACloseControl), name)
+            XCTAssertEqual(
+                decide(.dismissOverlay, button(name, frame: .init(x: 0, y: 0, width: 120, height: 44))),
+                .refuse(.notACloseControl), name)
         }
     }
 
@@ -413,7 +430,13 @@ final class LiveActionPolicyTests: XCTestCase {
     func testATextlessIconIsACloseControlOnlyInsideAnOverlay() {
         // D-007 B2 hole 3 and the "minimum safe rule".
         let closeIcon = button("", frame: icon)
-        let overlay = OverlayFacts(containerPath: [160], closeControlPath: [160, 1], hasAcceptControl: true, frame: nil)
+        let overlay = OverlayFacts(
+            containerPath: [160], closeControlPath: [160, 1], hasAcceptControl: true, frame: nil, declared: true)
+        // An overlay the subject does not declare has no close control.
+        var undeclared = overlay
+        undeclared.declared = false
+        XCTAssertEqual(
+            decideLive(.dismissOverlay, closeIcon, path: [160, 1], condition: .overlay(undeclared)), .refuse(.notInOverlay))
 
         // On a live subject: only as the one close control of a visible overlay.
         XCTAssertEqual(decideLive(.dismissOverlay, closeIcon, path: [160, 1], condition: .overlay(overlay)), .allow)
@@ -427,7 +450,7 @@ final class LiveActionPolicyTests: XCTestCase {
         XCTAssertEqual(
             decideLive(.dismissOverlay, button("Close"), path: [160, 1], condition: .overlay(overlay)), .allow)
         // An overlay with no close path has nothing to press.
-        let stuck = OverlayFacts(containerPath: [160], closeControlPath: nil, hasAcceptControl: true, frame: nil)
+        let stuck = OverlayFacts(containerPath: [160], closeControlPath: nil, hasAcceptControl: true, frame: nil, declared: true)
         XCTAssertEqual(
             decideLive(.dismissOverlay, button("Close"), path: [160, 1], condition: .overlay(stuck)),
             .refuse(.notTheCloseControl))
@@ -495,35 +518,74 @@ final class SignedOutEvaluatorTests: XCTestCase {
         SignedOutEvaluator.evaluate(tree, subject: policy)
     }
 
+    /// The declared marker as both browsers expose it: an enabled link with
+    /// a size, by DOM id.
+    private let marker = AXNode(
+        role: "AXLink", label: "Join or Log In", domIdentifier: "header-log-in", enabled: true,
+        actions: ["AXPress"], frame: .init(x: 1000, y: 10, width: 150, height: 40))
+    private let signUp = AXNode(
+        role: "AXLink", label: "Join", domIdentifier: "header-sign-up", enabled: true, actions: ["AXPress"])
+
     func testSignedOutNeedsTheDeclaredMarkerInItsLandmark() {
-        // By the control's whole name.
-        XCTAssertEqual(state(page([banner([button("Log In"), button("Sign Up")])])), .signedOut)
-        // By its DOM id, whatever it is called.
-        XCTAssertEqual(state(page([banner([link("Sign Up or Log In").with(id: "header-log-in")])])), .signedOut)
+        XCTAssertEqual(state(page([banner([marker, signUp])])), .signedOut)
         // The same control outside the banner is not the marker.
-        XCTAssertEqual(state(page([button("Log In")])), .ambiguous)
+        XCTAssertEqual(state(page([banner([signUp]), marker])), .ambiguous)
         // Static text is not a control.
-        XCTAssertEqual(state(page([banner([staticText("Log In")])])), .ambiguous)
+        XCTAssertEqual(state(page([banner([AXNode(
+            role: "AXStaticText", text: "Log In", domIdentifier: "header-log-in",
+            frame: .init(x: 0, y: 0, width: 40, height: 20))])])), .ambiguous)
+        // Its nearest landmark must be the declared one.
+        XCTAssertEqual(state(page([banner([AXNode(
+            role: "AXGroup", subrole: "AXLandmarkNavigation", children: [marker])])])), .ambiguous)
     }
 
-    func testANameThatOnlyContainsTheWordsIsNotTheMarker() {
-        // D-007 B3: each of these was read as proof of signed out.
-        for name in ["Login help", "Trouble? Log in help", "Sign in & security", "Login history",
-                     "Sign in to DK Casino", "Why log in with Face ID?", "Log in to see offers"] {
-            XCTAssertEqual(state(page([banner([link(name)])])), .ambiguous, name)
+    /// D-009 M19: the marker must be the only match, enabled, with a size.
+    func testTheMarkerIsOneEnabledControlWithASize() {
+        var disabled = marker
+        disabled.enabled = false
+        var zero = marker
+        zero.frame = .init(x: 0, y: 0, width: 0, height: 0)
+        var unsized = marker
+        unsized.frame = nil
+        var unknown = marker
+        unknown.enabled = nil
+        for (label, tree) in [
+            ("disabled", page([banner([disabled])])), ("zero size", page([banner([zero])])),
+            ("no frame", page([banner([unsized])])), ("enabled state unknown", page([banner([unknown])])),
+            ("twice", page([banner([marker, marker])])),
+            ("again elsewhere", page([banner([marker]), AXNode(role: "AXButton", domIdentifier: "header-log-in")])),
+        ] {
+            XCTAssertEqual(state(tree), .ambiguous, label)
+        }
+    }
+
+    /// D-009 M19: every control in the banner must be one seen there signed
+    /// out; anything else means the page is not provably signed out.
+    func testABannerControlNotSeenSignedOutMakesThePageAmbiguous() {
+        // One link with no id is declared, and is allowed.
+        XCTAssertEqual(state(page([banner([marker, link("Home")])])), .signedOut)
+        let extra: [(String, AXNode)] = [
+            ("a button named with initials", button("CJ")),
+            ("a second link with no id", link("Rewards: 1,250 Crowns")),
+            ("a button with an id not declared", button("My Bets (3)", id: "header-my-bets-count")),
+            ("an undeclared pressable group", AXNode(role: "AXGroup", domIdentifier: "header-avatar", actions: ["AXPress"])),
+        ]
+        for (label, node) in extra {
+            XCTAssertEqual(state(page([banner([marker, link("Home"), node])])), .ambiguous, label)
+        }
+        // Money anywhere in the banner is a balance.
+        for text in ["$125.40", "Balance: $125.40", "€ 3"] {
+            XCTAssertEqual(state(page([banner([marker, staticText(text)])])), .signedIn, text)
         }
     }
 
     func testWithNoSubjectPolicyNothingIsEverSignedOut() {
         // D-007 B3 minimum fix 4: no generic fallback on a live origin.
-        XCTAssertEqual(state(page([banner([button("Log In"), button("Sign Up")])]), nil), .ambiguous)
-        let unmarked = SubjectPolicy(origin: "https://sportsbook.example", classes: [:], paths: ["/"])
-        XCTAssertEqual(state(page([banner([button("Log In")])]), unmarked), .ambiguous)
+        XCTAssertEqual(state(page([banner([marker])]), nil), .ambiguous)
     }
 
     /// D-007 B3: the signed-in trees the review found reading as signed out.
     func testNoSignedInPageReadsAsSignedOut() {
-        let marker = button("Log In")  // even if a stale marker were still there
         let trees: [(String, AXNode, SignedOutState)] = [
             ("avatar, balance, deposit, and a footer help link",
              page([banner([button("CJ"), button("$125.40"), button("Deposit")]), link("Login help")]), .signedIn),
@@ -534,7 +596,7 @@ final class SignedOutEvaluatorTests: XCTestCase {
             ("log-out item in a collapsed menu",
              page([banner([button("Menu")]), link("Login history")]), .ambiguous),
             ("a sign-off control and a promo link",
-             page([banner([button("Sign Off")]), link("Sign in to DK Casino")]), .signedIn),
+             page([banner([button("Sign Off")]), link("Sign in to the casino")]), .signedIn),
             ("a truncated capture",
              page([banner([link("Why log in with Face ID?")]), AXNode(role: "AXGroup", truncated: true)], truncated: true), .ambiguous),
             ("log out as static text in a plain group",
@@ -547,39 +609,33 @@ final class SignedOutEvaluatorTests: XCTestCase {
         ]
         for (label, tree, expected) in trees {
             XCTAssertEqual(state(tree), expected, label)
-            XCTAssertNotEqual(state(tree), .signedOut, label)
-            // Signed in wins even when the declared marker is also present.
+            // D-009 N11: with the declared marker added to the banner, none of
+            // these reads signed out either, not only the signed-in ones.
             var withMarker = tree
-            withMarker.children.insert(banner([marker]), at: 0)
-            if expected == .signedIn {
-                XCTAssertEqual(state(withMarker), .signedIn, label)
+            if let index = withMarker.children.firstIndex(where: { $0.subrole == "AXLandmarkBanner" }) {
+                withMarker.children[index].children.insert(marker, at: 0)
+            } else {
+                withMarker.children.insert(banner([marker]), at: 0)
             }
+            XCTAssertNotEqual(state(withMarker), .signedOut, label)
+            if expected == .signedIn { XCTAssertEqual(state(withMarker), .signedIn, label) }
         }
     }
 
     func testATruncatedCaptureIsNeverSignedOut() {
-        // The marker was read, but part of the page was not.
-        let tree = page([banner([button("Log In")]), AXNode(role: "AXGroup", truncated: true)])
+        let tree = page([banner([marker]), AXNode(role: "AXGroup", truncated: true)])
         XCTAssertEqual(state(tree), .ambiguous)
     }
 
     func testOrdinarySignedOutCopyDoesNotReadAsSignedIn() {
         // Promotional text about deposits, and a control to view bets, are on
-        // signed-out pages.
+        // signed-out pages outside the banner.
         let tree = page([
-            banner([button("Log In")]),
+            banner([marker]),
             staticText("Deposit today and manage your wallet with ease. $200 in bonus bets."),
-            button("View My Bets"),
+            button("See my bets"),
         ])
         XCTAssertEqual(state(tree), .signedOut)
-    }
-}
-
-private extension AXNode {
-    func with(id: String) -> AXNode {
-        var copy = self
-        copy.domIdentifier = id
-        return copy
     }
 }
 
@@ -588,28 +644,54 @@ final class SubjectPolicyTests: XCTestCase {
         try? JSONDecoder().decode(SubjectPolicy.self, from: Data(json.utf8))
     }
 
+    static let good = """
+    {"version":2,"origin":"https://sportsbook.example","signedOutMarker":"header-log-in",
+     "signedOutLandmark":"AXLandmarkBanner","bannerControlIDs":["header-home"],"bannerControlsWithoutID":{"AXLink":1},
+     "signedInPhrases":[],"classes":{"add-selection":["odds-button"]},"overlays":[],"textFields":[],
+     "frames":{"ids":[],"classes":[]},"stakeContainers":{"ids":[],"classes":[]},"paths":["/"]}
+    """
+
     func testAPolicyFileIsReadStrictly() {
-        let good = """
-        {"version":1,"origin":"https://sportsbook.example","signedOutIDs":["header-log-in"],
-         "signedOutLandmark":"AXLandmarkBanner","classes":{"add-selection":["odds-button"]},"paths":["/"]}
-        """
-        XCTAssertEqual(decode(good)?.signedOutIDs, ["header-log-in"])
-        XCTAssertEqual(decode(good)?.signedOutNames, [])
+        let good = Self.good
+        XCTAssertEqual(decode(good)?.signedOutMarker, "header-log-in")
+        XCTAssertEqual(decode(good)?.bannerControlsWithoutID, ["AXLink": 1])
 
         // Another version, an origin that is not exact, a class the probe
-        // does not have, the close class, and a path that is a pattern.
+        // does not have, the close class, a path that is a pattern, and
+        // (D-009 N10) an empty string, a wildcard, and no marker at all.
         for bad in [
-            good.replacingOccurrences(of: "\"version\":1", with: "\"version\":2"),
+            good.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"),
             good.replacingOccurrences(of: "https://sportsbook.example", with: "https://sportsbook.example/"),
             good.replacingOccurrences(of: "https://sportsbook.example", with: "https://*.example"),
             good.replacingOccurrences(of: "add-selection", with: "place-bet"),
             good.replacingOccurrences(of: "add-selection", with: "dismiss-overlay"),
             good.replacingOccurrences(of: "[\"/\"]", with: "[\"/*\"]"),
             good.replacingOccurrences(of: "[\"/\"]", with: "[\"/slip?x=1\"]"),
-            "{\"version\":1,\"origin\":\"https://sportsbook.example\"}",
+            good.replacingOccurrences(of: "[\"/\"]", with: "[]"),
+            good.replacingOccurrences(of: "[\"odds-button\"]", with: "[\"\"]"),
+            good.replacingOccurrences(of: "[\"odds-button\"]", with: "[\"*\"]"),
+            good.replacingOccurrences(of: "[\"odds-button\"]", with: "[]"),
+            good.replacingOccurrences(of: "[\"odds-button\"]", with: "[\"odds button\"]"),
+            good.replacingOccurrences(of: "\"header-log-in\"", with: "\"\""),
+            good.replacingOccurrences(of: "\"header-log-in\"", with: "\"*\""),
+            good.replacingOccurrences(of: "\"signedOutMarker\":\"header-log-in\",", with: ""),
+            good.replacingOccurrences(of: "[\"header-home\"]", with: "[\"\"]"),
+            good.replacingOccurrences(of: "{\"AXLink\":1}", with: "{\"AXLink\":-1}"),
+            good.replacingOccurrences(of: "{\"AXLink\":1}", with: "{\"*\":1}"),
+            good.replacingOccurrences(of: "\"signedInPhrases\":[]", with: "\"signedInPhrases\":[\"\"]"),
+            good.replacingOccurrences(of: "\"textFields\":[]", with: "\"textFields\":[\"*\"]"),
+            good.replacingOccurrences(of: "\"frames\":{\"ids\":[],", with: "\"frames\":{\"ids\":[\"\"],"),
+            good.replacingOccurrences(of: "\"overlays\":[]", with: "\"overlays\":[{\"container\":{\"ids\":[]},\"close\":{\"ids\":[\"x\"]}}]"),
+            good.replacingOccurrences(of: "\"overlays\":[],", with: ""),
+            good.replacingOccurrences(of: "\"AXLandmarkBanner\"", with: "\"banner\""),
+            "{\"version\":2,\"origin\":\"https://sportsbook.example\"}",
         ] {
             XCTAssertNil(decode(bad), bad)
         }
+        // A declared overlay decodes.
+        XCTAssertNotNil(decode(good.replacingOccurrences(
+            of: "\"overlays\":[]",
+            with: "\"overlays\":[{\"container\":{\"classes\":[\"promo-modal\"]},\"close\":{\"ids\":[\"promo-close\"]}}]")))
     }
 
     func testTheCommittedSubjectPoliciesDecode() throws {
@@ -625,7 +707,6 @@ final class SubjectPolicyTests: XCTestCase {
             let host = URLComponents(string: policy.origin)?.host ?? ""
             XCTAssertEqual(file.lastPathComponent, "\(host).policy.json")
             XCTAssertTrue(policy.origin.hasPrefix("https://"), policy.origin)
-            XCTAssertFalse(policy.signedOutIDs.isEmpty && policy.signedOutNames.isEmpty, "no signed-out marker")
             XCTAssertFalse(policy.paths.isEmpty)
         }
     }
@@ -1020,13 +1101,15 @@ final class PageClassifierTests: XCTestCase {
         // Measured on a live page: an alert dialog that is always in the
         // tree, zero pixels tall, inside an empty panel.
         let stray = AXNode(
-            role: "AXGroup", subrole: "AXApplicationAlertDialog", label: "Confirm clear all selections",
+            role: "AXGroup", subrole: "AXApplicationAlertDialog", label: "Empty the slip?",
             frame: .init(x: 863, y: 275, width: 343, height: 0),
-            children: [button("Cancel"), button("Clear All")])
+            children: [button("Cancel"), button("Empty it")])
         XCTAssertEqual(classifier.classify(fullPage([stray])), .clear)
     }
 
-    func testAZeroSizeDialogCannotRaiseAChallengeEither() {
+    /// The fixture classifier's rule. A live page is judged by extent
+    /// instead (`LivePageTests.testADialogIsJudgedByItsExtentNotItsOwnBox`).
+    func testOnAFixtureAZeroSizeDialogIsNotJudged() {
         let stray = AXNode(
             role: "AXGroup", subrole: "AXApplicationAlertDialog", label: "Security check",
             frame: .init(x: 0, y: 0, width: 0, height: 0),

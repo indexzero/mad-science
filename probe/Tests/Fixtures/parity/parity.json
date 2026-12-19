@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "bundleID": "com.google.Chrome",
+  "variant": "native",
+  "passed": true,
+  "completedAt": "2026-12-18T22:39:08.267Z",
+  "channels": [
+    "ax-press",
+    "pointer",
+    "keyboard-space",
+    "keyboard-return"
+  ],
+  "fixtures": [
+    "fixture-market-disclosure",
+    "fixture-odds-cell",
+    "fixture-promo-close",
+    "fixture-remove-icon",
+    "fixture-slip-tabs-parlay",
+    "fixture-slip-tabs-singles"
+  ],
+  "report": "probe/Tests/Fixtures/parity/report.json",
+  "reportSHA256": "6c6598bbba2da01aaea25929b478e0cdee145f095eaa35af4af69eebdc764a00"
+}

@@ -1,13 +1,31 @@
 {
-  "version": 1,
+  "version": 2,
   "origin": "https://sportsbook.draftkings.com",
-  "signedOutIDs": ["standardized-header-log-in-button"],
+  "signedOutMarker": "standardized-header-log-in-button",
   "signedOutLandmark": "AXLandmarkBanner",
+  "bannerControlIDs": [
+    "standardized-header-product-switcher-button",
+    "standardized-header-home",
+    "standardized-header-mybets",
+    "standardized-header-inplay",
+    "standardized-header-promotions",
+    "standardized-header-howtobet",
+    "standardized-header-vip",
+    "standardized-header-pools",
+    "standardized-header-social",
+    "standardized-header-navigation-menu-more-trigger",
+    "standardized-header-language-switcher-desktop",
+    "standardized-header-log-in-button"
+  ],
+  "bannerControlsWithoutID": { "AXLink": 1 },
   "signedInPhrases": [],
   "classes": {
-    "add-selection": ["cb-market__button", "cc-odds-button"],
-    "remove-selection": ["cb-market__button", "cc-odds-button"],
-    "toggle-section": ["sportsbook-betslip-accordion__accordion-header"]
+    "add-selection": ["cb-market__button"],
+    "remove-selection": ["cb-market__button"]
   },
+  "overlays": [],
+  "textFields": [],
+  "frames": { "ids": [], "classes": [] },
+  "stakeContainers": { "ids": [], "classes": [] },
   "paths": ["/"]
 }

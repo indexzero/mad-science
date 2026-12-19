@@ -15,6 +15,38 @@ public enum GateKind: String, Equatable, Sendable, Codable, CaseIterable {
     case location
     case payment
     case secureField = "secure-field"
+    /// Live subject: a dialog that holds any text-entry field.
+    case textField = "text-field"
+}
+
+/// Live subject: something the reviewed page does not have. Each stops the
+/// run under its own name; none of them is a challenge.
+public enum UnexpectedKind: String, Equatable, Sendable, Codable, CaseIterable {
+    case secureField = "secure-field"
+    case textField = "undeclared-text-field"
+    case frame = "undeclared-frame"
+}
+
+/// The structure of one node, with no text: what a person needs to review a
+/// dialog and declare it.
+public struct NodeStructure: Equatable, Sendable {
+    public var role: String
+    public var domID: String?
+    public var classes: [String]
+
+    public init(_ node: AXNode) {
+        role = node.role
+        domID = node.domIdentifier
+        classes = node.domClasses ?? []
+    }
+}
+
+/// A sized dialog the subject policy does not declare.
+public struct DialogStructure: Equatable, Sendable {
+    public var containerPath: [Int]
+    public var container: NodeStructure
+    /// Every pressable control inside it, in document order.
+    public var controls: [NodeStructure]
 }
 
 /// An in-page overlay: ordinary page content that sits over the page.
@@ -28,12 +60,19 @@ public struct OverlayFacts: Equatable, Sendable {
     public var hasAcceptControl: Bool
     /// Where the overlay sits on screen, when the browser reports it.
     public var frame: AXNode.Frame?
+    /// True when the subject policy declares this overlay and its close
+    /// control. On a live subject no other overlay exists.
+    public var declared: Bool
 
-    public init(containerPath: [Int], closeControlPath: [Int]?, hasAcceptControl: Bool, frame: AXNode.Frame?) {
+    public init(
+        containerPath: [Int], closeControlPath: [Int]?, hasAcceptControl: Bool, frame: AXNode.Frame?,
+        declared: Bool = false
+    ) {
         self.containerPath = containerPath
         self.closeControlPath = closeControlPath
         self.hasAcceptControl = hasAcceptControl
         self.frame = frame
+        self.declared = declared
     }
 
     /// Whether the overlay actually covers a control. An overlay elsewhere
@@ -61,6 +100,67 @@ public enum PageCondition: Equatable, Sendable {
     case overlay(OverlayFacts)
     /// The page is empty, or part of what must be read was cut off.
     case unreadable
+    /// Live subject only: content the reviewed page does not have.
+    case unexpected(UnexpectedKind)
+    /// Live subject only: a dialog with a size that the subject policy does
+    /// not declare. The action is refused; the run is not aborted.
+    case undeclaredDialog(DialogStructure)
+
+    /// The name under which this condition stops an action, or nil for a
+    /// page that lets an action be judged on its own.
+    public var stopName: String? {
+        switch self {
+        case .clear, .overlay: return nil
+        case .challenge(let kind): return "challenge:\(kind.rawValue)"
+        case .gate(let kind): return "gate:\(kind.rawValue)"
+        case .unreadable: return "unreadable"
+        case .unexpected(let kind): return "unexpected:\(kind.rawValue)"
+        case .undeclaredDialog: return "undeclared-dialog"
+        }
+    }
+
+    /// True when this condition ends a live run: nothing further is allowed
+    /// until the target is armed again. An undeclared dialog only refuses.
+    public var abortsLiveRun: Bool {
+        switch self {
+        case .challenge, .gate, .unreadable, .unexpected: return true
+        case .clear, .overlay, .undeclaredDialog: return false
+        }
+    }
+
+    /// What `observe` and the action commands print. Structure only: roles,
+    /// ids, classes, paths, frames. Never a name or any other page text.
+    public var report: [String: Any] {
+        func frameJSON(_ frame: AXNode.Frame) -> [String: Any] {
+            ["x": frame.x, "y": frame.y, "width": frame.width, "height": frame.height]
+        }
+        func structureJSON(_ node: NodeStructure) -> [String: Any] {
+            var result: [String: Any] = ["role": node.role, "classes": node.classes]
+            if let id = node.domID { result["domID"] = id }
+            return result
+        }
+        switch self {
+        case .clear: return ["kind": "clear"]
+        case .unreadable: return ["kind": "unreadable"]
+        case .gate(let kind): return ["kind": "gate", "gate": kind.rawValue]
+        case .challenge(let kind): return ["kind": "challenge", "challenge": kind.rawValue]
+        case .unexpected(let kind): return ["kind": "unexpected", "unexpected": kind.rawValue]
+        case .undeclaredDialog(let dialog):
+            return [
+                "kind": "undeclared-dialog", "containerPath": dialog.containerPath,
+                "container": structureJSON(dialog.container),
+                "controls": dialog.controls.map(structureJSON),
+            ]
+        case .overlay(let facts):
+            var result: [String: Any] = [
+                "kind": "overlay", "containerPath": facts.containerPath,
+                "hasAcceptControl": facts.hasAcceptControl, "declared": facts.declared,
+            ]
+            if let frame = facts.frame { result["frame"] = frameJSON(frame) }
+            if let path = facts.closeControlPath { result["closeControlPath"] = path }
+            return result
+        }
+    }
 }
 
 /// Tells a challenge, a gate, and an ordinary overlay apart.
@@ -346,6 +446,10 @@ public struct PageClassifier: Equatable, Sendable, Codable {
                 continue
             }
             guard candidate.qualifies else { continue }
+            // A pressable wrapper named by the button inside it is the same
+            // control: keep the innermost, as for a textless one.
+            explicit.removeAll { control.path.starts(with: $0) }
+            declines.removeAll { control.path.starts(with: $0) }
             if candidate.explicit { explicit.append(control.path) } else { declines.append(control.path) }
         }
         // A control named "Close" or with a close glyph, first. Failing

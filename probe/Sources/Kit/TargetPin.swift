@@ -67,6 +67,44 @@ public enum PinFailure: String, Equatable, Sendable, Codable, CaseIterable {
     case noWebArea = "no-web-area"
     case offOrigin = "off-origin"
     case offPath = "off-path"
+    /// The click point is not inside the pinned window.
+    case pointOutsideWindow = "point-outside-window"
+    /// Something other than the located element, or its content, is under
+    /// the click point.
+    case pointerNotOnTarget = "pointer-not-on-target"
+}
+
+/// The pure half of the pointer check. The CLI asks the pinned application
+/// what is at the point and walks up from it; this decides.
+public enum PointerCheck {
+    /// How far up from the hit element the walk goes.
+    public static let ancestorBound = 64
+
+    /// - Parameters:
+    ///   - window: the pinned window's frame, or nil when it cannot be read.
+    ///   - hitChain: for the element at the point and each ancestor above
+    ///     it, in order and at most `ancestorBound` long, whether it is the
+    ///     located element. Nil when nothing was found at the point.
+    public static func verdict(
+        point: (x: Double, y: Double), window: AXNode.Frame?, hitChain: [Bool]?
+    ) -> PinFailure? {
+        guard let window, !window.isEmpty,
+              point.x >= window.x, point.x < window.x + window.width,
+              point.y >= window.y, point.y < window.y + window.height
+        else { return .pointOutsideWindow }
+        guard let hitChain, hitChain.prefix(ancestorBound).contains(true) else { return .pointerNotOnTarget }
+        return nil
+    }
+}
+
+/// `find` reads the element twice: in the capture and again by itself. The
+/// two reads must describe the same control in the same state.
+public enum SecondRead {
+    public static func same(_ captured: AXNode, _ fresh: AXNode) -> Bool {
+        captured.role == fresh.role && captured.domIdentifier == fresh.domIdentifier
+            && captured.domClasses == fresh.domClasses && captured.name == fresh.name
+            && captured.checked == fresh.checked
+    }
 }
 
 public enum TargetGuard {
@@ -101,6 +139,13 @@ public enum TargetGuard {
 
 /// Exact-origin handling. Never a string prefix.
 public enum Origin {
+    /// A loopback origin with an explicit port is a local fixture. Anything
+    /// else, including a URL that is not http(s), is a live subject.
+    public static func isLoopbackFixture(_ urlText: String) -> Bool {
+        guard let origin = of(urlText) else { return false }
+        return origin.hasPrefix("http://127.0.0.1:") || origin.hasPrefix("http://localhost:")
+    }
+
     /// `scheme://host[:port]` for an http or https URL, with the default port
     /// dropped and the host lowercased. Nil for anything else.
     public static func of(_ urlText: String) -> String? {

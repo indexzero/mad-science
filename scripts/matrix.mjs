@@ -94,6 +94,14 @@ const OTHER_ORIGIN = `http://127.0.0.1:${PORT + 1}`;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
+// With the screen locked no application opens a window and no browser shows
+// its page to the accessibility API, so every trial would fail for a reason
+// that hides this one. The run stops here; nothing tries to get past a lock.
+if (/"IOConsoleLocked" = Yes/.test(spawnSync('ioreg', ['-n', 'Root', '-d1'], { encoding: 'utf8' }).stdout ?? '')) {
+  console.error('matrix: the screen is locked. Nothing can be measured in a browser until it is unlocked (docs/HUMAN_TODO.md).');
+  process.exit(3);
+}
+
 function run(command, argv, options = {}) {
   const result = spawnSync(command, argv, { encoding: 'utf8', timeout: 60_000, ...options });
   return { code: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
@@ -790,7 +798,13 @@ if (variant !== 'barrier' && !captureOnly && fullRun) {
   // The probe requires this file before any input on a live subject in this
   // browser. Only a full run writes it, pass or fail: a run narrowed to some
   // fixtures or some channels neither grants parity nor takes it away.
-  writeFileSync(join(directory, 'parity.json'), JSON.stringify({ bundleID, variant, passed, completedAt: completed, report: file }, null, 2));
+  // Version 2 (scripts/lib/parity.mjs): the channels and fixtures that ran
+  // and the report's hash, so the probe can check the whole run.
+  const { parityRecord, repositoryPath } = await import('./lib/parity.mjs');
+  writeFileSync(join(directory, 'parity.json'), JSON.stringify(parityRecord({
+    bundleID, variant, passed, completedAt: completed, channels: expanded,
+    fixtures: rows.map((row) => row.fixture), report: repositoryPath(ROOT, file), reportBytes: readFileSync(file),
+  }), null, 2));
 }
 const divergent = rows.filter((row) => row.divergence).length;
 console.log(`\n${browser} ${variant}: ${rows.filter((row) => row.pass).length}/${rows.length} trials produced the declared effect`

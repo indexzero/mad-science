@@ -74,22 +74,26 @@ struct A11yProbeMain {
                        (--dom-id <id> | --role <r> --name <n> | --dom-class <c> --index N)
               focused  --bundle <id> --origin <origin>
               diff     --left <capture.json> --right <capture.json> [--limit N]
-              judge    --capture <capture.json> [--subject-policy file]
+              judge    --capture <capture.json>
                        (reads a file only; prints the policy's decisions as counts)
 
             Input (pinned target only; checked against the action policy first):
               arm      --bundle <id> --origin <origin> [--no-wait]
-              disarm   --bundle <id> [--pid N]      (gives focus back; sends nothing)
+              disarm   --bundle <id> [--pid N] [--origin <live origin>]   (gives focus back; sends nothing)
               press    <target> <element> --action-class <class>
               click    <target> <element> --action-class <class>
               tab-to   <target> <element> [--max N] [--option-tab]
               key      <target> <element> --action-class <class> --key return|space
               type     <target> <element> [--text <digits>]
 
-            A loopback origin is a local fixture. Any other origin is a live subject and
-            also needs --parity <file>, --expect-path <path>, a reviewed policy file at
-            rules/subjects/<host>.policy.json, and a page that file verifies as signed out.
-            Stop any run by holding Control+Option+Command or creating var/probe-state/STOP.
+            A loopback origin is a local fixture. Any other origin is a live subject: it must
+            be on rules/allowlist.json, and it also needs --expect-path <path>, an armed run,
+            the reviewed policy rules/subjects/<host>.policy.json, the fixture parity record
+            var/matrix/<chrome|safari>/parity.json, and a page that policy verifies as signed
+            out. Every one of those is read under the repository root found from this
+            executable; neither the working directory nor a flag can replace them.
+            Stop any run by holding Control+Option+Command or creating var/probe-state/STOP
+            under the repository root.
 
             """.utf8))
         Foundation.exit(64)
