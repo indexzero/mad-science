@@ -329,3 +329,155 @@ describe('the hash a user script reports in its events', () => {
     assert.equal(ownDigest(Buffer.alloc(0)), null);
   });
 });
+
+// One user script used to have two hashes in two files. build.json and the
+// `userscript-ran` event carried the digest the script embeds; the shared
+// bootstrap file carried only the SHA-256 of the file, and a build given a
+// bootstrap file that said more was refused for an unknown key. The shared
+// format now pins both, and this build takes the event hash from it.
+describe('the event hash the shared bootstrap file pins', () => {
+  async function pinnedInputs(options = {}) {
+    serial += 1;
+    return writeSyntheticInputs(path.join(root, `case-${serial}`), {
+      scripts: [{ id: 'fixture-focus', origin: LOOPBACK_ORIGIN }],
+      pinEventHash: true,
+      ...options,
+    });
+  }
+
+  async function editBootstrap(inputs, edit) {
+    const bootstrap = structuredClone(inputs.bootstrap);
+    edit(bootstrap);
+    await writeFile(inputs.bootstrapFile, `${JSON.stringify(bootstrap, null, 2)}\n`);
+    return bootstrap;
+  }
+
+  test('a bootstrap file with eventHash builds, and the diagnostics data carries that value', async () => {
+    const inputs = await pinnedInputs();
+    const eventHash = inputs.eventHashes['fixture-focus'];
+    const [entry] = inputs.bootstrap.userscripts;
+    assert.deepEqual(Object.keys(entry), ['id', 'hash', 'eventHash', 'runAt', 'scope'], 'the shape scripts/assemble.mjs writes');
+    assert.equal(entry.eventHash, eventHash);
+    assert.notEqual(entry.eventHash, entry.hash);
+    for (const target of TARGET_NAMES) {
+      const out = path.join(inputs.dir, 'out', target);
+      const { buildInfo } = await build({ target, bootstrap: inputs.bootstrapFile, coreDist: inputs.coreDist, out });
+      assert.deepEqual(buildInfo.userscripts, [{ id: 'fixture-focus', hash: entry.hash, eventHash }]);
+      assert.match(await readFile(path.join(out, 'diagnostics-data.generated.js'), 'utf8'), new RegExp(`"eventHash": "${eventHash}"`));
+      // The worker accepts exactly that hash from the script's events.
+      const worker = await readFile(path.join(out, 'service-worker.js'), 'utf8');
+      assert.ok(/hashes: \[([^\]]*)\]/.exec(worker)[1].includes(eventHash));
+      // The page is still handed the four keys the core reads, and no more.
+      const packaged = await readFile(path.join(out, 'bootstrap.generated.js'), 'utf8');
+      assert.equal(packaged.includes('eventHash'), false);
+    }
+  });
+
+  test('the bootstrap file is the source when the core build left no record', async () => {
+    const inputs = await pinnedInputs();
+    await rm(inputs.buildRecordFile);
+    const { buildInfo } = await build({
+      target: 'chrome',
+      bootstrap: inputs.bootstrapFile,
+      coreDist: inputs.coreDist,
+      out: path.join(inputs.dir, 'out'),
+    });
+    assert.equal(buildInfo.userscripts[0].eventHash, inputs.eventHashes['fixture-focus']);
+
+    // For a file that carries no digest, the pinned value is known where the
+    // bytes alone would have left it unknown.
+    const plain = await pinnedInputs({ stamped: false });
+    const fileHash = plain.bootstrap.userscripts[0].hash;
+    assert.equal(plain.bootstrap.userscripts[0].eventHash, fileHash);
+    const built = await build({
+      target: 'chrome',
+      bootstrap: plain.bootstrapFile,
+      coreDist: plain.coreDist,
+      out: path.join(plain.dir, 'out'),
+    });
+    assert.deepEqual(built.buildInfo.userscripts, [{ id: 'fixture-focus', hash: fileHash, eventHash: fileHash }]);
+  });
+
+  test('a pinned event hash the packaged file does not carry fails the build', async () => {
+    for (const wrong of ['c'.repeat(64), stampUserScript('some-other-script').eventHash]) {
+      const inputs = await pinnedInputs();
+      await editBootstrap(inputs, (bootstrap) => {
+        bootstrap.userscripts[0].eventHash = wrong;
+      });
+      await assertRejected(
+        inputs,
+        new RegExp(
+          `the bootstrap file pins ${wrong} as the hash user script "fixture-focus" reports in its events, ` +
+            `but userscripts/fixture-focus\\.iife\\.js carries the digest ${inputs.eventHashes['fixture-focus']}; reassemble the bootstrap file`,
+        ),
+      );
+    }
+    // The SHA-256 of a stamped file is not what its events carry.
+    const inputs = await pinnedInputs();
+    await editBootstrap(inputs, (bootstrap) => {
+      bootstrap.userscripts[0].eventHash = bootstrap.userscripts[0].hash;
+    });
+    await assertRejected(inputs, /the bootstrap file pins [0-9a-f]{64} .* carries the digest [0-9a-f]{64}; reassemble/);
+  });
+
+  test('for a file that carries no digest, only the SHA-256 of the file may be pinned', async () => {
+    const inputs = await pinnedInputs({ stamped: false });
+    await editBootstrap(inputs, (bootstrap) => {
+      bootstrap.userscripts[0].eventHash = 'c'.repeat(64);
+    });
+    await assertRejected(
+      inputs,
+      /the bootstrap file pins c{64} .* carries no digest of its own and that is not its SHA-256 either; reassemble the bootstrap file/,
+    );
+  });
+
+  test('the bootstrap file and the core build record must name the same value', async () => {
+    // A file with no digest of its own: the bootstrap pins its SHA-256, and a
+    // record that says anything else is refused before the two are compared.
+    const inputs = await pinnedInputs({ stamped: false });
+    await writeFile(
+      inputs.buildRecordFile,
+      `${JSON.stringify({ userscripts: [{ id: 'fixture-focus', hash: 'c'.repeat(64) }] })}\n`,
+    );
+    await assertRejected(inputs, /build\.json records c{64}/);
+    // Agreement builds.
+    await writeFile(
+      inputs.buildRecordFile,
+      `${JSON.stringify({ userscripts: [{ id: 'fixture-focus', hash: inputs.bootstrap.userscripts[0].hash }] })}\n`,
+    );
+    const { buildInfo } = await build({
+      target: 'chrome',
+      bootstrap: inputs.bootstrapFile,
+      coreDist: inputs.coreDist,
+      out: path.join(inputs.dir, 'agreed'),
+    });
+    assert.equal(buildInfo.userscripts[0].eventHash, inputs.bootstrap.userscripts[0].hash);
+  });
+
+  test('an eventHash that is not a SHA-256 fails the build, and no other new key is accepted', async () => {
+    for (const value of ['abc', 'C'.repeat(64), 42, null, '']) {
+      const inputs = await pinnedInputs();
+      await editBootstrap(inputs, (bootstrap) => {
+        bootstrap.userscripts[0].eventHash = value;
+      });
+      await assertRejected(inputs, /bootstrap\.userscripts\[0\]\.eventHash must be 64 lowercase hex characters \(SHA-256\)/);
+    }
+    const inputs = await pinnedInputs();
+    await editBootstrap(inputs, (bootstrap) => {
+      bootstrap.userscripts[0].eventhash = bootstrap.userscripts[0].eventHash;
+    });
+    await assertRejected(inputs, /bootstrap\.userscripts\[0\] has unknown key "eventhash"/);
+  });
+
+  test('a bootstrap file written before the key existed still builds, from the packaged bytes', async () => {
+    const inputs = await inputsWithScript();
+    assert.equal(Object.hasOwn(inputs.bootstrap.userscripts[0], 'eventHash'), false);
+    const { buildInfo } = await build({
+      target: 'chrome',
+      bootstrap: inputs.bootstrapFile,
+      coreDist: inputs.coreDist,
+      out: path.join(inputs.dir, 'out'),
+    });
+    assert.equal(buildInfo.userscripts[0].eventHash, inputs.eventHashes['fixture-focus']);
+  });
+});

@@ -114,7 +114,7 @@ test('assemble takes rule files in name order and rules in file order', () => {
     version: 1,
     rules: [{
       id: 'demo-first',
-      scope: { scheme: 'http', host: 'localhost', port: 41731, path: '/x.html', frame: 'top' },
+      scope: { scheme: 'http', host: '127.0.0.1', port: 41731, path: '/x.html', frame: 'top' },
       selector: '#x',
       expectedMatches: 1,
       patch: { role: 'button' },
@@ -178,10 +178,13 @@ test('only enabled user scripts appear, with the hash of their built file', () =
   assert.equal(run(root).status, 0);
   const scripts = readJson(root, OUTPUT).userscripts;
   assert.equal(scripts.length, 1);
-  assert.deepEqual(Object.keys(scripts[0]), ['id', 'hash', 'runAt', 'scope']);
+  assert.deepEqual(Object.keys(scripts[0]), ['id', 'hash', 'eventHash', 'runAt', 'scope']);
   assert.deepEqual(scripts[0], {
     id: 'demo-focus',
     hash: sha256Hex(readFileSync(path.join(root, 'core/dist/userscripts/demo-focus.iife.js'))),
+    // This fixture's built file carries no digest of its own, so build.json
+    // records, and its events would report, the hash of the file.
+    eventHash: readJson(root, 'core/dist/build.json').userscripts[0].hash,
     runAt: 'document_idle',
     scope: { origin: 'http://127.0.0.1:41731', pathname: '/promo-overlay.html', frame: 'top' },
   });
@@ -406,6 +409,33 @@ test('accepts a user script stamped with its own digest, and still publishes the
   assert.notEqual(script.hash, digest);
 });
 
+// One user script used to have two hashes in two files: build.json and the
+// `userscript-ran` event carried the digest the script embeds, bootstrap.json
+// the SHA-256 of the file. A host that read only the shared bootstrap could
+// not match an event to a script.
+test('publishes the digest a stamped script reports in its events as eventHash, beside the file hash', () => {
+  const root = makeTree();
+  const { digest, text } = stampedScript();
+  writeFileSync(path.join(root, 'core/dist/userscripts/demo-focus.iife.js'), text);
+  edit(root, 'core/dist/build.json', (build) => {
+    build.userscripts = [{
+      id: 'demo-focus',
+      hash: digest,
+      scope: { origin: 'http://127.0.0.1:41731', pathname: '/promo-overlay.html', frame: 'top' },
+      runAt: 'document_idle',
+    }];
+  });
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+  const [script] = readJson(root, OUTPUT).userscripts;
+  assert.equal(script.eventHash, digest, 'the value the event carries, as build.json records it');
+  assert.equal(script.hash, sha256Hex(text), 'the value that pins the file');
+  assert.notEqual(script.eventHash, script.hash);
+  // The digest is not taken on trust: it is the one the file carries of itself.
+  assert.equal(carriesOwnDigest(Buffer.from(text, 'utf8'), script.eventHash), true);
+  assert.equal(text.split(script.eventHash).length, 2);
+});
+
 test('fails when a stamped user script was edited after the build', () => {
   const root = makeTree();
   const { digest, text } = stampedScript();
@@ -628,6 +658,7 @@ test('a site script the core build recorded is carried into the output', () => {
   assert.deepEqual(scripts[1], {
     id: SITE_ID,
     hash: sha256Hex(readFileSync(path.join(root, `core/dist/userscripts/${SITE_ID}.iife.js`))),
+    eventHash: readJson(root, 'core/dist/build.json').userscripts[1].hash,
     runAt: 'document_idle',
     scope: { origin: 'http://127.0.0.1:41731', pathname: '/odds-cell.html', frame: 'top' },
   });

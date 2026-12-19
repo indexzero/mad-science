@@ -71,6 +71,7 @@
     {
       "id": "demo-focus",
       "hash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
+      "eventHash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
       "runAt": "document_idle",
       "scope": {
         "origin": "http://127.0.0.1:41731",

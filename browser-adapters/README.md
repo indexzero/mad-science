@@ -96,11 +96,15 @@ node browser-adapters/build.mjs --target safari
   `eventHash` is the value the script reports in its `userscript-ran` events.
   They differ because a file cannot hold its own SHA-256: the core build
   hashes each bundle with 64 zeros where the digest goes, then writes the
-  digest in. The build reads that digest back out of the packaged file and
-  confirms it by putting the zeros back, so `eventHash` is a fact about the
-  packaged bytes. Match an event to this list by `eventHash`. It is `null`
-  for a file that carries no digest of its own when the core build left no
-  record of one; the real core build never writes such a file.
+  digest in. The bootstrap file pins that digest too, as `eventHash`, and
+  the build takes it from there after confirming it against the packaged
+  bytes (it reads the digest back out of the file and puts the zeros back)
+  and against `core/dist/build.json` when that record exists. So
+  `eventHash` is a fact about the packaged bytes. Match an event to this
+  list by `eventHash`. A bootstrap file written before the key existed is
+  still accepted, and the build then derives the value the same way. It is
+  `null` for a file that carries no digest of its own when the core build
+  left no record of one; the real core build never writes such a file.
 - `options.noUserscripts`, true when the directory was built with
   `--no-userscripts`. An empty `userscripts` list without it means the
   bootstrap file held none.

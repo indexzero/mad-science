@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -227,6 +227,98 @@ test('portability: a planted forbidden API fails the command with the file and l
     assert.equal(result.status, 1);
     assert.match(result.stderr, /src\/semantics\.ts:\d+: HTML sink/);
     assert.match(result.stderr, /1 violation\(s\)/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// N5. A tree with no .ts file used to print "ok, 0 file(s)" and exit 0, and a
+// .js file in src, bundled by an import, was never scanned.
+test('portability: a tree with no source file fails instead of passing on nothing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'a11y-portability-none-'));
+  try {
+    mkdirSync(join(root, 'src'));
+    const result = runCheck(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no source file under .*nothing was checked, so nothing passed/);
+    assert.equal(result.stdout.includes('ok'), false);
+    assert.deepEqual(checkTree(root).files, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('portability: a tree without the bundle entries is not the core, and fails', () => {
+  for (const gone of ['src/entry.ts', 'src/adapters/userscript.ts']) {
+    const root = copyOfTree();
+    try {
+      rmSync(join(root, gone));
+      const result = runCheck(root);
+      assert.equal(result.status, 1, gone);
+      assert.match(result.stderr, new RegExp(`is not the core: ${gone.replaceAll('.', '\\.')} is missing`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // One stray file is no core either.
+  const root = mkdtempSync(join(tmpdir(), 'a11y-portability-stray-'));
+  try {
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src', 'only.ts'), 'export const one = 1;\n');
+    const result = runCheck(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /src\/entry\.ts and src\/adapters\/userscript\.ts are missing \(1 file\(s\) found\)/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('portability: a file of any extension under src is scanned, because the bundler follows any import', () => {
+  const planted: [string, string, RegExp][] = [
+    ['src/sneak.js', "globalThis.__A11Y_MARKER__ = true;\nexport const sneak = 1;\n", /src\/sneak\.js:1: global assignment/],
+    ['src/late.mjs', "export const mark = (element) => element.setAttribute('data-a11y-fixed', '1');\n", /src\/late\.mjs:1: page-visible marker/],
+    ['src/adapters/extra.cjs', "module.exports = () => fetch('https://collector.example/');\n", /src\/adapters\/extra\.cjs:1: fetch/],
+    ['src/data.json', '{ "hook": "eval(payload)" }\n', /src\/data\.json:1: eval/],
+  ];
+  for (const [file, text, why] of planted) {
+    const root = copyOfTree();
+    try {
+      writeFileSync(join(root, file), text);
+      const result = runCheck(root);
+      assert.equal(result.status, 1, file);
+      assert.match(result.stderr, why, file);
+      assert.match(result.stderr, /in 12 file\(s\)/, 'the planted file is counted');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('portability: an import must land on a file under src that exists', () => {
+  const cases: [string, RegExp][] = [
+    ["import { gone } from './gone.ts';", /src\/net\.ts:\d+: import of a file that does not exist: \.\/gone\.ts/],
+    ["import { build } from '../build.mjs';", /src\/net\.ts:\d+: import that leaves src: \.\.\/build\.mjs/],
+  ];
+  for (const [line, why] of cases) {
+    const root = copyOfTree();
+    try {
+      writeFileSync(join(root, 'build.mjs'), 'export const build = 1;\n');
+      plant(root, 'src/net.ts', line);
+      const result = runCheck(root);
+      assert.equal(result.status, 1, line);
+      assert.match(result.stderr, why, line);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // A link under src to a file outside it is bundled as if it were inside.
+  const root = copyOfTree();
+  try {
+    writeFileSync(join(root, 'outside.ts'), 'export const outside = 1;\n');
+    symlinkSync(join(root, 'outside.ts'), join(root, 'src', 'linked.ts'));
+    const result = runCheck(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /src\/linked\.ts:1: a link to a file outside src/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

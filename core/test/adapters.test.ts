@@ -11,7 +11,7 @@ import { createWkwebviewHost, wkwebviewMetadata } from '../src/adapters/wkwebvie
 import { boot } from '../src/entry.ts';
 import { makeEvent } from '../src/events.ts';
 import { ALLOWED, BUILD, LIVE_ORIGIN, ORIGIN, attributeSnapshot, flush, oddsRule, page, sleep } from './support/dom.ts';
-import { BOOTSTRAP_KEY, bootstrap, installHost, received } from './support/hosts.ts';
+import { BOOTSTRAP_KEY, bootstrap, installHost, installResourceTiming, received } from './support/hosts.ts';
 import type { AdapterName, Captured, Namespace } from './support/hosts.ts';
 
 const BODY = [
@@ -29,6 +29,7 @@ const RULES = [
   oddsRule({
     id: 'market',
     selector: "[data-testid='market-toggle']",
+    targetHasNativeRole: true,
     patch: { 'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } }, 'aria-controls': 'market-panel' },
   }),
   oddsRule({ id: 'author', selector: "[data-testid='author']" }),
@@ -151,7 +152,7 @@ test('adapters: no beacon leaves a document that is not on an allowlisted loopba
     const captured = installHost(win, 'webextension');
     const host = createWebextensionHost({ scope: win, rules: [], allowlist: [ORIGIN, 'http://localhost:41731', LIVE_ORIGIN] });
     assert.ok(host);
-    host.report(makeEvent('ready', win.location, 1));
+    host.report(makeEvent('ready', win.location.origin, '/', 1));
     assert.equal(captured.sent.length, 1, url);
     assert.deepEqual(captured.beacons, [], url);
   }
@@ -306,8 +307,6 @@ test('entry: an invalid bootstrap reports invalid-rule or does nothing, and neve
     ['a bundle that is not an object', bootstrap('wkwebview', RULES, { bundle: 'rules' })],
     ['a bundle of the wrong version', bootstrap('wkwebview', RULES, { bundle: { version: 2, rules: [] } })],
     ['a bundle with an unknown key', bootstrap('wkwebview', RULES, { bundle: { version: 1, rules: [], more: 1 } })],
-    ['a missing allowlist', bootstrap('wkwebview', RULES, { allowlist: undefined })],
-    ['a wildcard allowlist entry', bootstrap('wkwebview', RULES, { allowlist: { version: 1, origins: ['https://*.example'] } })],
     ['a missing build', bootstrap('wkwebview', RULES, { build: undefined })],
     ['a build with an extra key', bootstrap('wkwebview', RULES, { build: { ...BUILD, time: 'now' } })],
     ['a build hash that is not a token', bootstrap('wkwebview', RULES, { build: { coreHash: 'a b', rulesHash: 'c' } })],
@@ -329,6 +328,11 @@ test('entry: an invalid bootstrap reports invalid-rule or does nothing, and neve
   }
 
   const silent: [string, unknown][] = [
+    // With no valid allowlist no origin is known to be the owner's, so the
+    // bundle cannot tell this document from any other and says nothing.
+    ['a missing allowlist', bootstrap('wkwebview', RULES, { allowlist: undefined })],
+    ['a wildcard allowlist entry', bootstrap('wkwebview', RULES, { allowlist: { version: 1, origins: ['https://*.example'] } })],
+    ['an allowlist that omits this origin', bootstrap('wkwebview', RULES, { allowlist: { version: 1, origins: [LIVE_ORIGIN] }, extra: true })],
     ['an unknown adapter', bootstrap('wkwebview', RULES, { adapter: 'firefox' })],
     ['no adapter', bootstrap('wkwebview', RULES, { adapter: undefined })],
     ['a string', 'bootstrap'],
@@ -415,6 +419,106 @@ for (const adapter of ['wkwebview', 'webextension'] as const) {
       ['ready', 'invalid-rule'],
       'only the start and the bad rule are reported; no rule is in scope',
     );
-    assert.equal(received(captured)[0].path, '/unmatched.html');
+    assert.equal(received(captured)[0].path, '/', 'a page no rule declares reports no pathname');
   });
 }
+
+// M9. The extension manifests match http://127.0.0.1/* on every port, because
+// a match pattern cannot name one, so this bundle is injected into whatever
+// else runs on the loopback address. It used to send `ready` with the full
+// pathname from any such document and then observe all of it.
+const FOREIGN = [
+  'http://127.0.0.1:8888/notebooks/clients/acme-merger/notes.ipynb',
+  'http://localhost:3000/admin/users/jane.doe@example.com/edit',
+  'http://127.0.0.1:41732/odds-cell.html',
+  'http://localhost:41731/odds-cell.html',
+  'https://sportsbook.example.evil.example/event/1',
+  `http://user:pw@127.0.0.1:41731/odds-cell.html`,
+];
+
+for (const adapter of ['wkwebview', 'webextension'] as const) {
+  test(`entry: on an origin off the allowlist the bundle sends, observes, and listens to nothing (${adapter})`, async () => {
+    for (const url of FOREIGN) {
+      for (const invalid of [false, true]) {
+        const dom = await page(BODY, { url });
+        const win: any = dom.window;
+        const doc = dom.window.document;
+        const captured = installHost(win, adapter);
+        const before = doc.documentElement.outerHTML;
+        const listened: string[] = [];
+        for (const target of [win, doc]) {
+          const add = target.addEventListener.bind(target);
+          target.addEventListener = (type: string, ...rest: unknown[]) => {
+            listened.push(type);
+            add(type, ...rest);
+          };
+        }
+        let observers = 0;
+        const RealObserver = win.MutationObserver;
+        win.MutationObserver = class extends RealObserver {
+          constructor(callback: MutationCallback) {
+            super(callback);
+            observers += 1;
+          }
+        };
+        const timing = installResourceTiming(win);
+
+        win[BOOTSTRAP_KEY] = bootstrap(adapter, RULES, invalid ? { extra: true } : {});
+        assert.equal(boot(win), null, url);
+        assert.equal(BOOTSTRAP_KEY in win, false, 'the bootstrap is still consumed');
+
+        (doc.getElementById('slip-count') as Element).setAttribute('title', 'x');
+        win.dispatchEvent(new win.Event('popstate'));
+        win.dispatchEvent(new win.Event('pageshow'));
+        timing.emit([{ name: `${ORIGIN}/api/slip/add`, entryType: 'resource', initiatorType: 'fetch' }]);
+        await sleep(80);
+
+        assert.deepEqual(received(captured), [], `${url}: no event`);
+        assert.deepEqual(captured.beacons, [], `${url}: no beacon`);
+        assert.deepEqual(listened, [], `${url}: no listener`);
+        assert.equal(observers, 0, `${url}: no mutation observer`);
+        assert.equal(timing.observers.length, 0, `${url}: no resource observer`);
+        assert.equal((doc.getElementById('slip-count') as Element).getAttribute('title'), 'x');
+        (doc.getElementById('slip-count') as Element).removeAttribute('title');
+        assert.equal(doc.documentElement.outerHTML, before, url);
+      }
+    }
+  });
+
+  test(`entry: on an allowlisted origin a page no rule declares is reported without its pathname (${adapter})`, async () => {
+    const dom = await page(BODY, { url: `${LIVE_ORIGIN}/account/statements/2026/SECRET-STATEMENT?id=7#top` });
+    const win: any = dom.window;
+    const captured = installHost(win, adapter);
+    win[BOOTSTRAP_KEY] = bootstrap(adapter, RULES);
+    assert.notEqual(boot(win), null);
+    await sleep(80);
+    const events = received(captured);
+    assert.deepEqual(events.map((event) => [event.kind, event.origin, event.path]), [
+      ['ready', LIVE_ORIGIN, '/'],
+      ['invalid-rule', LIVE_ORIGIN, '/'],
+    ]);
+    assert.equal(JSON.stringify(events).includes('SECRET'), false);
+    assert.deepEqual(captured.beacons, [], 'and the journal copy is for the loopback fixture origin only');
+  });
+}
+
+test('entry: a rule event names the rule’s own path or pattern, and ready names the pattern that matched', async () => {
+  const dom = await page('<div data-testid="odds-home">2.10</div>', { url: `${LIVE_ORIGIN}/event/SECRET-EVENT-ID/markets` });
+  const win: any = dom.window;
+  const captured = installHost(win, 'wkwebview');
+  const live = oddsRule({
+    id: 'live-cell',
+    scope: { scheme: 'https', host: 'sportsbook.example', pathname: '/event/*', frame: 'top' },
+  });
+  win[BOOTSTRAP_KEY] = bootstrap('wkwebview', [live]);
+  assert.notEqual(boot(win), null);
+  await sleep(20);
+  assert.deepEqual(
+    received(captured).map((event) => [event.kind, event.path]),
+    [
+      ['ready', '/event/*'],
+      ['applied', '/event/*'],
+    ],
+  );
+  assert.equal(JSON.stringify(received(captured)).includes('SECRET'), false);
+});

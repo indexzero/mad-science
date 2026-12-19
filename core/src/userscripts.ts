@@ -2,12 +2,23 @@
 //
 // The gate checks origin, pathname pattern, and frame on the parsed URL, runs
 // the script at most once per document, reports that it ran, and signals the
-// script when history navigation takes the document out of scope. A script
-// that throws is contained here and never breaks the page.
+// script when the document leaves its scope. A script that throws is contained
+// here and never breaks the page.
+//
+// A single-page site changes its address with history.pushState and
+// replaceState, which fire no event. The gate therefore re-checks scope from
+// four places: `popstate`, `hashchange`, the Navigation API's
+// `currententrychange` where the engine has it, and a debounced observer of
+// the document, because a route change always redraws something. That is how
+// a script learns that the page left its scope, and how a script that was out
+// of scope at load starts once the page navigates into it.
+//
+// On a document of any other origin than the script's own the gate installs
+// nothing: no listener, no observer, no report.
 
 import { makeEvent, sanitizeEvent } from './events.ts';
 import type { EventKind, FixerEvent } from './events.ts';
-import { compileScriptScope, matchScope, readContext } from './scope.ts';
+import { compileScriptScope, contextOrigin, matchScope, readContext, scopePath } from './scope.ts';
 import type { RunAt, UserScriptScope } from './schema.ts';
 
 export type UserScriptDefinition = {
@@ -31,6 +42,8 @@ export type UserScriptEnvironment = {
   readonly window: any;
   // Delivers one event to the host. The adapter sanitizes it again.
   readonly report: (event: FixerEvent) => void;
+  // How long a burst of document changes may run before scope is re-checked.
+  readonly debounceMs?: number;
 };
 
 export type UserScriptState = 'invalid' | 'waiting' | 'ran' | 'left';
@@ -41,6 +54,7 @@ export type UserScriptGate = { state(): UserScriptState; stop(): void };
 // `userscript-ran` and `scope-left` events; the core owns the rest.
 const SCRIPT_KINDS: readonly EventKind[] = ['applied', 'skipped', 'drift', 'reverted'];
 const IDLE_DELAY_MS = 200;
+const RECHECK_DEBOUNCE_MS = 50;
 
 function isRecord(input: unknown): input is Record<string, unknown> {
   return typeof input === 'object' && input !== null && !Array.isArray(input);
@@ -57,16 +71,30 @@ export function startUserScript(
     return { state: () => 'invalid', stop() {} };
   }
   const scope = compiled.scope;
+  // Decided once: a document cannot change its origin. The bundle is injected
+  // on every port of its host, and on any other origin it stays inert.
+  const here = readContext(win);
+  if (here === null || contextOrigin(here) !== scope.origin) {
+    return { state: () => 'waiting', stop() {} };
+  }
+
   const controller: AbortController = new win.AbortController();
+  const debounceMs = environment.debounceMs ?? RECHECK_DEBOUNCE_MS;
   let state: UserScriptState = 'waiting';
   let due = false;
   let stopped = false;
+  let observer: MutationObserver | null = null;
+  let debounce: unknown = null;
 
   const identity = { scriptId: definition.id, hash: definition.hash };
+  // Every event of this script names the script's own declared pathname
+  // pattern, never the address the page happens to be at.
+  const path = scopePath(scope);
+  const everyPath = scope.pattern !== null && scope.pattern.rest && scope.pattern.segments.length === 0;
 
-  const send = (event: FixerEvent): void => {
+  const send = (kind: EventKind, fields: Record<string, unknown> = {}): void => {
     try {
-      environment.report(event);
+      environment.report(makeEvent(kind, scope.origin, path, win.performance.now(), { ...identity, ...fields }));
     } catch {
       // Reporting never breaks the page.
     }
@@ -91,8 +119,7 @@ export function startUserScript(
         reason: input.reason,
       });
       if (clean === null) return;
-      send({
-        ...makeEvent(kind, win.location, win.performance.now(), identity),
+      send(kind, {
         ...(clean.matchCount !== undefined ? { matchCount: clean.matchCount } : {}),
         ...(clean.attrs !== undefined ? { attrs: clean.attrs } : {}),
         ...(clean.reason !== undefined ? { reason: clean.reason } : {}),
@@ -102,10 +129,33 @@ export function startUserScript(
     }
   };
 
+  const navigation = (): any => {
+    try {
+      const api = win.navigation;
+      return api !== null && api !== undefined && typeof api.addEventListener === 'function' ? api : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Stops watching the address. Nothing is left to learn once the script has
+  // left its scope: it runs at most once per document.
+  const unwatch = (): void => {
+    win.removeEventListener('popstate', recheck);
+    win.removeEventListener('hashchange', recheck);
+    navigation()?.removeEventListener('currententrychange', recheck);
+    if (observer !== null) observer.disconnect();
+    observer = null;
+    if (debounce !== null) win.clearTimeout(debounce);
+    debounce = null;
+  };
+
   const launch = (): void => {
     if (stopped || state !== 'waiting' || !due || !inScope()) return;
     state = 'ran';
-    send(makeEvent('userscript-ran', win.location, win.performance.now(), identity));
+    // A script scoped to every path of its origin can never leave its scope.
+    if (everyPath) unwatch();
+    send('userscript-ran');
     try {
       const result: any = run({
         document: win.document,
@@ -121,19 +171,30 @@ export function startUserScript(
     }
   };
 
-  const recheck = (): void => {
+  function recheck(): void {
     if (stopped) return;
     if (state === 'waiting') {
       launch();
     } else if (state === 'ran' && !inScope()) {
       state = 'left';
+      unwatch();
       try {
         controller.abort();
       } catch {
         // An abort listener in the script threw; contained.
       }
-      send(makeEvent('scope-left', win.location, win.performance.now(), identity));
+      send('scope-left');
     }
+  }
+
+  // One re-check per burst of changes. The timer does not restart on each
+  // record, so a page that never stops changing is still checked.
+  const onMutation = (): void => {
+    if (stopped || debounce !== null) return;
+    debounce = win.setTimeout(() => {
+      debounce = null;
+      recheck();
+    }, debounceMs);
   };
 
   const arrive = (): void => {
@@ -150,6 +211,11 @@ export function startUserScript(
 
   win.addEventListener('popstate', recheck);
   win.addEventListener('hashchange', recheck);
+  navigation()?.addEventListener('currententrychange', recheck);
+  if (typeof win.MutationObserver === 'function') {
+    observer = new win.MutationObserver(onMutation) as MutationObserver;
+    observer.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true });
+  }
 
   if (definition.runAt === 'document_start') {
     arrive();
@@ -170,8 +236,7 @@ export function startUserScript(
     state: () => state,
     stop(): void {
       stopped = true;
-      win.removeEventListener('popstate', recheck);
-      win.removeEventListener('hashchange', recheck);
+      unwatch();
       win.removeEventListener('load', arrive);
     },
   };

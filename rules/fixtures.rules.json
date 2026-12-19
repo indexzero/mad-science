@@ -56,6 +56,7 @@
       "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/stake-error.html", "frame": "top" },
       "selector": "[data-testid='stake']",
       "expectedMatches": 1,
+      "targetHasNativeRole": true,
       "patch": {
         "aria-describedby": "stake-error",
         "aria-invalid": { "bind": { "selector": "#stake-error", "when": "visible" } }
@@ -130,6 +131,7 @@
       "scope": { "scheme": "http", "host": "127.0.0.1", "port": 41731, "path": "/market-disclosure.html", "frame": "top" },
       "selector": "[data-testid='market-toggle']",
       "expectedMatches": 1,
+      "targetHasNativeRole": true,
       "patch": {
         "aria-expanded": { "bind": { "selector": "#market-panel", "when": "visible" } },
         "aria-controls": "market-panel"

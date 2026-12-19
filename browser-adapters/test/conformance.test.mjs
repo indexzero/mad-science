@@ -115,9 +115,14 @@ for (const target of TARGET_NAMES) {
             coreHash: ext.info.bootstrap.coreHash,
             rulesHash: ext.info.bootstrap.rulesHash,
           });
+          // `path` is a declared value. An event of a rule or a user script
+          // names that rule's or script's own path. An event of the document
+          // (`ready`) names the page only when a rule is scoped to exactly it.
+          const ruled = ext.bootstrap.bundle.rules.some((rule) => rule.scope.path === `/${page}`);
           for (const event of events) {
             assert.equal(event.origin, LOOPBACK_ORIGIN);
-            assert.equal(event.path, `/${page}`);
+            const own = event.ruleId !== undefined || event.scriptId !== undefined;
+            assert.equal(event.path, own || ruled ? `/${page}` : '/', `${event.kind} on ${page}`);
           }
         }
 

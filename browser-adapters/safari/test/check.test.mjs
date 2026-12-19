@@ -39,6 +39,7 @@ import {
   checkUserscriptExpectation,
   collectUrlTokens,
   derivePatterns,
+  digestCarried,
   findUnrepresentable,
   originToPattern,
   parsePackagedBootstrap,
@@ -1153,6 +1154,113 @@ describe('check 3: the core, the user scripts, and the rule data match the boots
     assert.equal(findUnrepresentable([Number.NaN], 'doc'), 'doc[0]');
     assert.equal(findUnrepresentable({ a: undefined }, 'doc'), 'doc.a');
     assert.equal(findUnrepresentable(undefined, 'doc'), 'doc');
+  });
+});
+
+// One user script used to have two hashes in two files: the event carried the
+// digest the script embeds, and the shared bootstrap file only the SHA-256 of
+// the file. The bootstrap file now pins both, and this check holds the event
+// hash to the packaged bytes.
+describe('check 3, continued: the event hash the bootstrap file pins for a user script', () => {
+  // A stand-in script stamped the way the core build stamps a real one,
+  // worked out here by hand: hashed with 64 zeros where the digest goes.
+  const ZEROS = '0'.repeat(64);
+  const UNSTAMPED = `(() => { /* stand-in user script, reporting hash ${ZEROS} */ })();\n`;
+  const DIGEST = sha256(Buffer.from(UNSTAMPED, 'utf8'));
+  const STAMPED = Buffer.from(UNSTAMPED.replace(ZEROS, DIGEST), 'utf8');
+
+  // Inputs whose packaged user script is the stamped one, with the bootstrap
+  // file pinning `eventHash` and the build's record showing it.
+  const stamped = (eventHash = DIGEST) => {
+    const inputs = validInputs();
+    inputs.files.set(SCRIPT_FILE, STAMPED);
+    inputs.bootstrap.userscripts[0].hash = sha256(STAMPED);
+    inputs.bootstrap.userscripts[0].eventHash = eventHash;
+    return inputs;
+  };
+  const sealedWith = (inputs, eventHash) =>
+    rewriteBuildInfo(sealPayload(inputs), (info) => {
+      info.userscripts[0].eventHash = eventHash;
+    });
+
+  test('digestCarried finds the digest a stamped file holds of itself, and nothing in a plain file', () => {
+    assert.notEqual(DIGEST, sha256(STAMPED), 'the event hash is not the SHA-256 of the file');
+    assert.equal(digestCarried(STAMPED), DIGEST);
+    assert.equal(digestCarried(Buffer.from('(() => { /* stand-in user script */ })();\n')), null);
+    assert.equal(digestCarried(Buffer.from(`const hash = "${DIGEST}";\n`)), null, 'a file that only mentions a digest');
+    assert.equal(digestCarried(Buffer.concat([STAMPED, Buffer.from('// edited\n')])), null, 'an edited bundle');
+    assert.equal(digestCarried(Buffer.concat([STAMPED, Buffer.from(`// ${DIGEST}\n`)])), null, 'the digest twice');
+  });
+
+  test('passes when the pinned event hash is the digest the packaged file carries', () => {
+    const inputs = stamped();
+    assert.deepEqual(checkHashes(inputs), []);
+    assert.deepEqual(checkFiles({ files: sealedWith(inputs, DIGEST), bootstrap: inputs.bootstrap }), []);
+  });
+
+  test('passes when a file that carries no digest has its SHA-256 pinned as the event hash', () => {
+    const inputs = validInputs();
+    inputs.bootstrap.userscripts[0].eventHash = inputs.bootstrap.userscripts[0].hash;
+    assert.deepEqual(checkHashes(inputs), []);
+    assert.deepEqual(
+      checkFiles({ files: sealedWith(inputs, inputs.bootstrap.userscripts[0].hash), bootstrap: inputs.bootstrap }),
+      [],
+    );
+  });
+
+  test('a bootstrap file written before the key existed is still read', () => {
+    const inputs = validInputs();
+    assert.equal(Object.hasOwn(inputs.bootstrap.userscripts[0], 'eventHash'), false);
+    assert.deepEqual(runAll(inputs), []);
+  });
+
+  const failures = [
+    {
+      name: 'the SHA-256 of a stamped file pinned as its event hash',
+      inputs: () => stamped(sha256(STAMPED)),
+      message: new RegExp(`^the bootstrap file pins eventHash ${sha256(STAMPED)} for userscripts/promo-focus\\.iife\\.js, but the file carries the digest ${DIGEST}`),
+    },
+    {
+      name: 'another digest pinned as the event hash',
+      inputs: () => stamped('c'.repeat(64)),
+      message: /but the file carries the digest [0-9a-f]{64}: an event from this script would not match the bootstrap file/,
+    },
+    {
+      name: 'a digest pinned for a file that carries none',
+      inputs: () => {
+        const inputs = validInputs();
+        inputs.bootstrap.userscripts[0].eventHash = DIGEST;
+        return inputs;
+      },
+      message: /but the file carries no digest of its own and its SHA-256 is [0-9a-f]{64}/,
+    },
+  ];
+  for (const failure of failures) {
+    test(`fails on ${failure.name}`, () => {
+      const findings = checkHashes(failure.inputs());
+      expectFinding(findings, 'hashes', 'E_USERSCRIPT_EVENT_HASH', failure.message);
+      assert.ok(findings.find((entry) => entry.code === 'E_USERSCRIPT_EVENT_HASH').message.includes(ASSEMBLE_COMMAND));
+    });
+  }
+
+  test('an eventHash that is not a SHA-256 is a shape finding', () => {
+    for (const value of ['abc', 'C'.repeat(64), 42, null, '']) {
+      const findings = checkHashes(stamped(value));
+      expectFinding(findings, 'hashes', 'E_BOOTSTRAP_SHAPE', /^bootstrap\.userscripts\[0\]\.eventHash must be 64 lowercase hex characters \(SHA-256\)/);
+    }
+  });
+
+  test('the record a person reads the event hash from must show the pinned value', () => {
+    const inputs = stamped();
+    for (const shown of [null, sha256(STAMPED), 'c'.repeat(64)]) {
+      const findings = checkFiles({ files: sealedWith(inputs, shown), bootstrap: inputs.bootstrap });
+      expectFinding(
+        findings,
+        'files',
+        'E_BUILD_INFO_BOOTSTRAP',
+        new RegExp(`build-info\\.json userscripts records the event hash of "promo-focus" as .* but the bootstrap file pins eventHash "${DIGEST}"`),
+      );
+    }
   });
 });
 

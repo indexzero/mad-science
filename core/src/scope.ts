@@ -294,7 +294,8 @@ export function compileRuleScope(input: unknown, allowlist: readonly string[]): 
     return { ok: false, errors: errors.length > 0 ? errors : ['scope is invalid'] };
   }
   const origin = serializeOrigin(scheme, hostname, port);
-  if (scheme === 'https' && !allowlist.includes(origin)) {
+  // Loopback http included: a rule may name only an origin the owner listed.
+  if (!allowlist.includes(origin)) {
     return { ok: false, errors: ['scope origin is not on the allowlist'] };
   }
   return { ok: true, scope: { scheme, hostname, port, origin, path, pattern, frame } };
@@ -386,6 +387,50 @@ export function readContext(win: any): DocumentContext | null {
     isTop,
     top: isTop ? null : readTop(win),
   };
+}
+
+// The document's exact origin in canonical form, or null when the document is
+// not an http(s) document or its URL carries user-info.
+export function contextOrigin(context: DocumentContext): string | null {
+  if (context.userInfo || context.port === null) return null;
+  if (context.scheme !== 'http' && context.scheme !== 'https') return null;
+  return serializeOrigin(context.scheme, context.hostname, context.port);
+}
+
+// What an event says in `path` when the document is at no declared path.
+export const UNDECLARED_PATH = '/';
+
+// The declared value a scope gives an event's `path`: its exact path, or the
+// source of its pattern.
+export function scopePath(scope: CompiledScope): string {
+  if (scope.path !== null) return scope.path;
+  return scope.pattern !== null ? scope.pattern.source : UNDECLARED_PATH;
+}
+
+// The `path` of an event that belongs to the document and to no single rule.
+// It is always a declared value, never free text from the address bar: the
+// live pathname when a scope of this origin names exactly that path, else the
+// pattern source of the first scope of this origin whose pattern matches.
+// A document at a path no scope declares reports UNDECLARED_PATH, on every
+// origin, the harness's own fixture server included: a pathname can carry
+// anything, and a page no rule targets has no declared name to report.
+export function documentPath(
+  context: DocumentContext,
+  scopes: readonly CompiledScope[],
+  _allowlist: readonly string[] = [],
+): string {
+  const origin = contextOrigin(context);
+  if (origin === null) return UNDECLARED_PATH;
+  let pattern: string | null = null;
+  for (const scope of scopes) {
+    if (scope.origin !== origin) continue;
+    if (scope.path !== null) {
+      if (scope.path === context.pathname) return scope.path;
+    } else if (pattern === null && scope.pattern !== null && matchPathPattern(scope.pattern, context.pathname)) {
+      pattern = scope.pattern.source;
+    }
+  }
+  return pattern !== null ? pattern : UNDECLARED_PATH;
 }
 
 export function matchScope(scope: CompiledScope, context: DocumentContext): ScopeMatch {

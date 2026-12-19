@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node scripts/run-tests.mjs",
     "check": "node scripts/check-portability.mjs"
   },
   "devDependencies": {

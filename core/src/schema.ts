@@ -47,6 +47,54 @@ export const ACTION_CLASSES = [
 ] as const;
 export const RUN_AT = ['document_start', 'document_end', 'document_idle'] as const;
 
+// The roles each state attribute is supported on (WAI-ARIA 1.2, "Used in
+// Roles" and "Inherits into Roles"). The loader holds a patch's own role to
+// this table, and the core holds the role an element already has to it.
+export const STATE_ROLES: Readonly<Record<(typeof STATE_ATTRIBUTES)[number], readonly string[]>> = {
+  'aria-expanded': [
+    'application',
+    'button',
+    'checkbox',
+    'columnheader',
+    'combobox',
+    'gridcell',
+    'link',
+    'listbox',
+    'menuitem',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'row',
+    'rowheader',
+    'switch',
+    'tab',
+    'treeitem',
+  ],
+  'aria-selected': ['columnheader', 'gridcell', 'option', 'row', 'rowheader', 'tab', 'treeitem'],
+  'aria-pressed': ['button'],
+  'aria-invalid': [
+    'application',
+    'checkbox',
+    'columnheader',
+    'combobox',
+    'gridcell',
+    'listbox',
+    'radiogroup',
+    'rowheader',
+    'searchbox',
+    'slider',
+    'spinbutton',
+    'switch',
+    'textbox',
+    'tree',
+    'treegrid',
+  ],
+};
+// The roles aria-modal is supported on.
+export const MODAL_ROLES: readonly string[] = ['dialog', 'alertdialog'];
+// The patch roles keyboardActivation can serve. A button takes Enter and
+// Space; a link takes Enter alone.
+export const ACTIVATED_ROLES: readonly string[] = ['button', 'link'];
+
 export type Role = (typeof ROLES)[number];
 export type AttributeName = (typeof ATTRIBUTE_NAMES)[number];
 export type ActionClass = (typeof ACTION_CLASSES)[number];
@@ -81,7 +129,13 @@ export type Expect = {
   readonly axRole?: string;
   readonly axName?: string;
   readonly dom?: { readonly selector: string; readonly textIncludes: string };
-  readonly resources?: readonly { readonly path: string; readonly initiatorType: string }[];
+  // `origin` is set only for a resource served by another origin than the
+  // document's own.
+  readonly resources?: readonly {
+    readonly path: string;
+    readonly initiatorType: string;
+    readonly origin?: string;
+  }[];
 };
 
 export type Rule = {
@@ -228,6 +282,14 @@ export function validateAllowlist(input: unknown): AllowlistResult {
   return errors.length > 0 ? { ok: false, origins: [], errors } : { ok: true, origins, errors };
 }
 
+// Selectors that pick the same element on every page. A binding to one can
+// never change, so it would be a literal state written as a binding.
+const CONSTANT_SELECTORS = ['html', 'body', ':root', '*'];
+
+function isConstantSelector(selector: string): boolean {
+  return selector.split(',').some((part) => CONSTANT_SELECTORS.includes(part.trim().toLowerCase()));
+}
+
 function validateBinding(name: string, input: unknown, errors: string[]): Binding | null {
   const where = `patch.${name}`;
   if (!isRecord(input)) {
@@ -243,6 +305,9 @@ function validateBinding(name: string, input: unknown, errors: string[]): Bindin
   }
   rejectUnknownKeys(bind, ['selector', 'when', 'class'], `${where}.bind`, errors);
   if (!isText(bind.selector)) errors.push(`${where}.bind.selector must be a non-empty string`);
+  else if (isConstantSelector(bind.selector)) {
+    errors.push(`${where}.bind.selector must name an element that can change; "html", "body", ":root", and "*" never do`);
+  }
   const when = BINDING_CONDITIONS.find((condition) => condition === bind.when);
   if (when === undefined) errors.push(`${where}.bind.when must be "visible", "present", or "has-class"`);
   if (when === 'has-class') {
@@ -315,10 +380,26 @@ function validatePatch(input: unknown, errors: string[]): Patch | null {
     if (typeof input.keyboardActivation !== 'boolean') {
       errors.push('patch.keyboardActivation must be a boolean');
     } else {
-      if (input.keyboardActivation && input.role !== 'button') {
-        errors.push('patch.keyboardActivation requires patch.role "button"');
+      if (input.keyboardActivation && !ACTIVATED_ROLES.includes(input.role as string)) {
+        errors.push('patch.keyboardActivation requires patch.role "button" or "link"');
+      }
+      if (input.keyboardActivation && input.tabindex !== '0') {
+        errors.push('patch.keyboardActivation requires patch.tabindex "0", or the control could not be reached');
       }
       patch.keyboardActivation = input.keyboardActivation;
+    }
+  }
+  // A state on a role that does not support it is a claim the control cannot
+  // keep. With no role in the patch the element's own role is checked when
+  // the rule is applied.
+  if (typeof patch.role === 'string') {
+    for (const name of STATE_ATTRIBUTES) {
+      if (patch[name] !== undefined && !STATE_ROLES[name].includes(patch.role)) {
+        errors.push(`patch.${name} is not supported on role "${patch.role}"`);
+      }
+    }
+    if (patch['aria-modal'] !== undefined && !MODAL_ROLES.includes(patch.role)) {
+      errors.push(`patch.aria-modal is not supported on role "${patch.role}"`);
     }
   }
   if (!ATTRIBUTE_NAMES.some((name) => input[name] !== undefined)) {
@@ -364,14 +445,14 @@ function validateExpect(input: unknown, errors: string[]): Expect | null {
     if (!Array.isArray(input.resources)) {
       errors.push('expect.resources must be an array');
     } else {
-      const resources: { path: string; initiatorType: string }[] = [];
+      const resources: { path: string; initiatorType: string; origin?: string }[] = [];
       input.resources.forEach((entry: unknown, index: number) => {
         const where = `expect.resources[${index}]`;
         if (!isRecord(entry)) {
           errors.push(`${where} must be an object`);
           return;
         }
-        rejectUnknownKeys(entry, ['path', 'initiatorType'], where, errors);
+        rejectUnknownKeys(entry, ['path', 'initiatorType', 'origin'], where, errors);
         const path = entry.path;
         let pathOk = typeof path === 'string' && path.startsWith('/');
         if (pathOk) {
@@ -386,11 +467,23 @@ function validateExpect(input: unknown, errors: string[]): Expect | null {
         const initiatorType = entry.initiatorType;
         const typeOk = typeof initiatorType === 'string' && INITIATOR_TYPE.test(initiatorType);
         if (!typeOk) errors.push(`${where}.initiatorType must be a resource initiator type`);
-        if (pathOk && typeOk) {
-          if (resources.some((seen) => seen.path === path)) {
+        let origin: string | undefined;
+        let originOk = true;
+        if (entry.origin !== undefined) {
+          const parsed = parseOrigin(entry.origin);
+          originOk = parsed.ok;
+          if (parsed.ok) origin = parsed.origin.origin;
+          else errors.push(`${where}.origin: ${parsed.error}`);
+        }
+        if (pathOk && typeOk && originOk) {
+          if (resources.some((seen) => seen.path === path && seen.origin === origin)) {
             errors.push(`expect is contradictory: ${where} repeats a path`);
           } else {
-            resources.push({ path: path as string, initiatorType: initiatorType as string });
+            resources.push({
+              path: path as string,
+              initiatorType: initiatorType as string,
+              ...(origin !== undefined ? { origin } : {}),
+            });
           }
         }
       });
@@ -459,6 +552,27 @@ function validateRule(input: unknown, allowlist: readonly string[]): { rule: Rul
     errors.push(
       'a naming attribute needs a role: set patch.role or declare "targetHasNativeRole": true',
     );
+  }
+
+  // The same holds for a state: it describes a control, so the element must
+  // be one. `targetHasNativeRole` is checked against every match on apply.
+  const states =
+    patch !== null &&
+    (STATE_ATTRIBUTES.some((name) => patch[name] !== undefined) || patch['aria-modal'] !== undefined);
+  if (patch !== null && states && patch.role === undefined && input.targetHasNativeRole !== true) {
+    errors.push(
+      'a state attribute needs a role: set patch.role or declare "targetHasNativeRole": true',
+    );
+  }
+  // A binding reads one element of the document. Copied to several matches
+  // it would give them all one state, whatever each of them shows.
+  if (
+    patch !== null &&
+    typeof expected === 'number' &&
+    expected > 1 &&
+    STATE_ATTRIBUTES.some((name) => patch[name] !== undefined)
+  ) {
+    errors.push('a state binding needs "expectedMatches": 1; one binding cannot describe several controls');
   }
 
   let expect: Expect | null = null;
@@ -631,24 +745,38 @@ export function validateRegistry(
 // <host>[%3a<port>][%2f<path>].js. The scheme is http only for 127.0.0.1 and
 // localhost; every other host is https. With no path the script covers every
 // path on exactly that host.
+//
+// One scope has one spelling. The host part may use "%" only as %3a, the port
+// separator. The path part may use it only as %2f, the slash, and %25, a
+// literal "%"; every other character is written as it is, and what results
+// must be the pathname exactly as the address bar reports it.
 export function deriveSiteScript(file: string, allowlist: readonly string[]): SiteScriptResult {
   const fail = (why: string): SiteScriptResult => ({ ok: false, error: `site script "${file}": ${why}` });
   if (!file.endsWith('.js')) return fail('the file name must end with ".js"');
   if (!/^[\x21-\x7e]+$/.test(file)) return fail('the file name must be printable ASCII with no spaces');
   const name = file.slice(0, -3);
+  if (/%(?![0-9a-f]{2})/i.test(name)) return fail('the file name is not valid percent-encoding');
   const cut = name.search(/%2f/i);
-  let hostText: string;
-  let pathText: string | null;
-  try {
-    hostText = decodeURIComponent(cut === -1 ? name : name.slice(0, cut));
-    pathText = cut === -1 ? null : decodeURIComponent(name.slice(cut));
-  } catch {
-    return fail('the file name is not valid percent-encoding');
-  }
-
-  if (/^[a-z][a-z0-9+.-]*:$/i.test(hostText) && pathText !== null && pathText.startsWith('//')) {
+  const rawHost = cut === -1 ? name : name.slice(0, cut);
+  const rawPath = cut === -1 ? null : name.slice(cut);
+  if (/^[a-z][a-z0-9+.-]*%3a$/i.test(rawHost) && rawPath !== null && /^%2f%2f/i.test(rawPath)) {
     return fail('the file name must not include a scheme; name the host only');
   }
+  if (/%(?!3a)/i.test(rawHost)) {
+    return fail('the host may use "%" only as %3a, the port separator; write every other character as it is');
+  }
+  if (rawPath !== null && /%2a/i.test(rawPath)) {
+    return fail('a "*" is written as it is, never as %2a');
+  }
+  if (rawPath !== null && /%(?!2f|25)/i.test(rawPath)) {
+    return fail(
+      'the pathname may use "%" only as %2f, the slash, and %25, a literal "%"; write every other character as it is',
+    );
+  }
+  const hostText = rawHost.replace(/%3a/gi, ':');
+  const pathText =
+    rawPath === null ? null : rawPath.replace(/%(2f|25)/gi, (_escape, hex: string) => (hex === '25' ? '%' : '/'));
+
   if (hostText.includes('@')) return fail('the host must not carry user-info');
   if (hostText.includes('*')) return fail('the host must not contain "*"; one file names one exact host');
   const colon = hostText.indexOf(':');
@@ -670,11 +798,13 @@ export function deriveSiteScript(file: string, allowlist: readonly string[]): Si
   const parsed = parseOrigin(`${scheme}://${host}${colon === -1 ? '' : `:${portText}`}`);
   if (!parsed.ok) return fail(parsed.error);
   const origin = parsed.origin.origin;
+  if (colon !== -1 && !origin.endsWith(`:${portText}`)) {
+    return fail(`port ${portText} is the default for ${scheme}; leave it out`);
+  }
 
   let pathname = '/*';
   if (pathText !== null) {
     if (!pathText.startsWith('/')) return fail('the pathname must start with "/"');
-    if (/[\x00-\x1f\x7f]/.test(pathText)) return fail('the pathname must not contain control characters');
     if (/[?#\\]/.test(pathText)) return fail('the pathname must not contain "?", "#", or a backslash');
     if (pathText.includes(':')) {
       return fail('the pathname must not contain ":"; a trailing "*" is the only pattern character allowed');
@@ -688,6 +818,11 @@ export function deriveSiteScript(file: string, allowlist: readonly string[]): Si
       canonical = new URL(`${origin}${pathText}`).pathname;
     } catch {
       return fail('the pathname is not valid');
+    }
+    if (canonical !== pathText) {
+      return fail(
+        `the pathname is not in the form the address bar reports, which is "${canonical}"; name exactly that, with "/" as %2f and "%" as %25`,
+      );
     }
     const compiled = compilePathPattern(canonical);
     if (!compiled.ok) return fail(compiled.error);
@@ -744,6 +879,9 @@ export function collectUserScripts(input: {
   const candidates = input.files
     .filter((file) => file.endsWith('.js') && !file.startsWith('.') && !named.includes(file))
     .sort();
+  // One page, one site script: two file names that derive the same origin and
+  // pathname are two spellings of one scope, and neither is used.
+  const claimed = new Map<string, string>();
   for (const file of candidates) {
     const derived = deriveSiteScript(file, input.allowlist);
     if (!derived.ok) {
@@ -755,6 +893,13 @@ export function collectUserScripts(input: {
       errors.push(`site script "${file}": its id "${derived.entry.id}" collides with ${owner}`);
       continue;
     }
+    const where = `${derived.entry.scope.origin}${derived.entry.scope.pathname}`;
+    const earlier = claimed.get(where);
+    if (earlier !== undefined) {
+      errors.push(`site script "${file}": its scope ${where} is already the scope of site script "${earlier}"`);
+      continue;
+    }
+    claimed.set(where, file);
     owners.set(derived.entry.id, `site script "${file}"`);
     scripts.push(derived.entry);
   }

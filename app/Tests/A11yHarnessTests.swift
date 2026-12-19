@@ -243,7 +243,8 @@ final class HarnessPathsAndBundleTests: XCTestCase {
     private func writeBuild(
         core: String = "(()=>{})();",
         coreHashOverride: String? = nil,
-        script: String? = "(()=>{/* promo */})();"
+        script: String? = "(()=>{/* promo */})();",
+        eventHash: Any? = nil
     ) throws {
         let coreData = Data(core.utf8)
         try coreData.write(to: root.appendingPathComponent("core/dist/fixer.iife.js"))
@@ -259,11 +260,13 @@ final class HarnessPathsAndBundleTests: XCTestCase {
             let scriptData = Data(script.utf8)
             try scriptData.write(
                 to: root.appendingPathComponent("core/dist/userscripts/fixture-promo-focus.iife.js"))
-            bootstrap["userscripts"] = [[
+            var entry: [String: Any] = [
                 "id": "fixture-promo-focus",
                 "hash": FixerBundle.sha256Hex(scriptData),
                 "runAt": "document_idle",
-            ]]
+            ]
+            if let eventHash { entry["eventHash"] = eventHash }
+            bootstrap["userscripts"] = [entry]
         }
         try JSONSerialization.data(withJSONObject: bootstrap)
             .write(to: root.appendingPathComponent("core/dist/bootstrap.json"))
@@ -323,6 +326,83 @@ final class HarnessPathsAndBundleTests: XCTestCase {
             XCTAssertEqual(
                 error as? FixerBundle.LoadError,
                 .hashMismatch("core/dist/userscripts/fixture-promo-focus.iife.js"))
+        }
+    }
+
+    /// A user script stamped the way the core build stamps one: hashed with
+    /// 64 zeros where the digest goes, then given the digest.
+    private func stampedScript() -> (text: String, digest: String) {
+        let zeros = String(repeating: "0", count: 64)
+        let unstamped = "(()=>{ const definition = { id: \"fixture-promo-focus\", hash: \"\(zeros)\" }; })();\n"
+        let digest = FixerBundle.sha256Hex(Data(unstamped.utf8))
+        return (unstamped.replacingOccurrences(of: zeros, with: digest), digest)
+    }
+
+    // One user script used to have two hashes in two files: its events carried
+    // the digest it embeds, and the bootstrap file only the SHA-256 of the
+    // file, so this host could not match an event to a script it had loaded.
+    func testReadsTheEventHashTheBootstrapFilePinsForAUserScript() throws {
+        let stamped = stampedScript()
+        try writeBuild(script: stamped.text, eventHash: stamped.digest)
+        let script = try XCTUnwrap(
+            try FixerBundle.load(paths: HarnessPaths(root: root)).userScripts.first)
+        XCTAssertEqual(script.eventHash, stamped.digest)
+        XCTAssertEqual(script.hash, FixerBundle.sha256Hex(Data(stamped.text.utf8)))
+        XCTAssertNotEqual(script.eventHash, script.hash)
+        XCTAssertEqual(FixerBundle.digestCarried(by: stamped.text), stamped.digest)
+    }
+
+    func testAFileThatCarriesNoDigestMayPinItsOwnHashAsTheEventHash() throws {
+        let plain = "(()=>{/* promo */})();"
+        XCTAssertNil(FixerBundle.digestCarried(by: plain))
+        let fileHash = FixerBundle.sha256Hex(Data(plain.utf8))
+        try writeBuild(script: plain, eventHash: fileHash)
+        let script = try XCTUnwrap(
+            try FixerBundle.load(paths: HarnessPaths(root: root)).userScripts.first)
+        XCTAssertEqual(script.eventHash, fileHash)
+    }
+
+    func testABootstrapFileWithoutTheKeyLoadsWithNoEventHash() throws {
+        try writeBuild()
+        let script = try XCTUnwrap(
+            try FixerBundle.load(paths: HarnessPaths(root: root)).userScripts.first)
+        XCTAssertNil(script.eventHash)
+    }
+
+    func testRefusesAnEventHashThePackagedFileDoesNotCarry() throws {
+        let stamped = stampedScript()
+        let fileHash = FixerBundle.sha256Hex(Data(stamped.text.utf8))
+        // The SHA-256 of a stamped file is not what its events carry, and
+        // neither is any other digest.
+        for wrong in [fileHash, String(repeating: "c", count: 64)] {
+            try writeBuild(script: stamped.text, eventHash: wrong)
+            XCTAssertThrowsError(try FixerBundle.load(paths: HarnessPaths(root: root))) { error in
+                XCTAssertEqual(
+                    error as? FixerBundle.LoadError,
+                    .hashMismatch("core/dist/userscripts/fixture-promo-focus.iife.js eventHash"))
+            }
+        }
+        // A digest pinned for a file that carries none.
+        try writeBuild(eventHash: stamped.digest)
+        XCTAssertThrowsError(try FixerBundle.load(paths: HarnessPaths(root: root))) { error in
+            XCTAssertEqual(
+                error as? FixerBundle.LoadError,
+                .hashMismatch("core/dist/userscripts/fixture-promo-focus.iife.js eventHash"))
+        }
+        // A file that only mentions a digest, or mentions its own twice, carries none.
+        XCTAssertNil(FixerBundle.digestCarried(by: "const hash = \"\(stamped.digest)\";\n"))
+        XCTAssertNil(FixerBundle.digestCarried(by: stamped.text + "// \(stamped.digest)\n"))
+    }
+
+    func testRefusesAnEventHashThatIsNotASha256() throws {
+        let malformed: [Any] = ["abc", String(repeating: "C", count: 64), 42, NSNull(), ""]
+        for value in malformed {
+            try writeBuild(eventHash: value)
+            XCTAssertThrowsError(try FixerBundle.load(paths: HarnessPaths(root: root))) { error in
+                XCTAssertEqual(
+                    error as? FixerBundle.LoadError,
+                    .malformed("core/dist/bootstrap.json userscripts"))
+            }
         }
     }
 

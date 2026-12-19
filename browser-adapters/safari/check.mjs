@@ -21,6 +21,9 @@
 //                match the hashes in core/dist/bootstrap.json, no content
 //                script loads a file those hashes do not pin, and the
 //                bootstrap file is current with the rule packs in rules/.
+//                Where the bootstrap file pins the hash a user script reports
+//                in its events (eventHash), the packaged file must carry
+//                exactly that digest of itself.
 //   files        Every file in the folder is one the build listed in its own
 //                record, build-info.json, with the bytes it recorded, and the
 //                folder holds nothing else. The record agrees with the
@@ -562,9 +565,30 @@ function bootstrapShapeProblems(bootstrap) {
     if (typeof script.hash !== 'string' || !SHA256_HEX.test(script.hash)) {
       problems.push(`${where}.hash must be 64 lowercase hex characters (SHA-256)`);
     }
+    // The digest the script reports in its events. The key joined the shared
+    // format after the others, so a file without it is still read.
+    if (Object.hasOwn(script, 'eventHash') && (typeof script.eventHash !== 'string' || !SHA256_HEX.test(script.eventHash))) {
+      problems.push(`${where}.eventHash must be 64 lowercase hex characters (SHA-256)`);
+    }
     if (!RUN_AT.includes(script.runAt)) problems.push(`${where}.runAt must be one of ${RUN_AT.join(', ')}`);
   });
   return problems;
+}
+
+// The digest a user-script bundle carries of itself, or null when it carries
+// none. A file cannot hold the SHA-256 of its own bytes, so the core build
+// hashes each bundle while 64 zeros stand where the digest will go and then
+// writes the digest over them. A candidate is that digest when it appears in
+// the file exactly once and putting the zeros back reproduces it. Like the
+// rest of this file, this is derived here and not imported from the build.
+export function digestCarried(bytes) {
+  const text = bytes.toString('utf8');
+  const candidates = new Set(text.match(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/g) ?? []);
+  const own = [...candidates].filter((candidate) => {
+    const parts = text.split(candidate);
+    return parts.length === 2 && sha256Hex(Buffer.from(parts.join('0'.repeat(64)), 'utf8')) === candidate;
+  });
+  return own.length === 1 ? own[0] : null;
 }
 
 // Reads the one statement the build writes into bootstrap.generated.js. The
@@ -619,6 +643,20 @@ export function checkHashes({ manifest, files, bootstrap }) {
       add('E_USERSCRIPT_UNKNOWN', `${file} is in the payload but the bootstrap file lists no such user script`);
     } else if (sha256Hex(bytes) !== script.hash) {
       add('E_USERSCRIPT_HASH', `${file} hashes to ${sha256Hex(bytes)} but the bootstrap file pins ${script.hash}`);
+    } else if (Object.hasOwn(script, 'eventHash')) {
+      // The value an event from this script carries, tied to these bytes: the
+      // digest the file holds of itself, or its SHA-256 when it holds none.
+      const carried = digestCarried(bytes);
+      if (script.eventHash !== (carried ?? script.hash)) {
+        add(
+          'E_USERSCRIPT_EVENT_HASH',
+          `the bootstrap file pins eventHash ${script.eventHash} for ${file}, but ` +
+            (carried === null
+              ? `the file carries no digest of its own and its SHA-256 is ${script.hash}`
+              : `the file carries the digest ${carried}`) +
+            `: an event from this script would not match the bootstrap file. Run: ${ASSEMBLE_COMMAND}`,
+        );
+      }
     }
   }
 
@@ -919,6 +957,22 @@ export function checkFiles({ files, bootstrap, others = [] }) {
   // with the hash it reports in its events. Where that list is present it
   // names the same files.
   if (Object.hasOwn(info, 'userscripts')) compareScripts('userscripts', info.userscripts);
+  // And where the bootstrap file pins that event hash, the record a person
+  // reads it from must show the same value.
+  const pinnedEvents = new Map(
+    (isRecord(bootstrap) && Array.isArray(bootstrap.userscripts) ? bootstrap.userscripts : [])
+      .filter((script) => isRecord(script) && Object.hasOwn(script, 'eventHash'))
+      .map((script) => [script.id, script.eventHash]),
+  );
+  for (const script of Array.isArray(info.userscripts) ? info.userscripts.filter(isRecord) : []) {
+    if (pinnedEvents.has(script.id) && script.eventHash !== pinnedEvents.get(script.id)) {
+      add(
+        'E_BUILD_INFO_BOOTSTRAP',
+        `${BUILD_INFO_FILE} userscripts records the event hash of ${quote(script.id)} as ${quote(script.eventHash)} but the bootstrap file ` +
+          `pins eventHash ${quote(pinnedEvents.get(script.id))}: the folder is stale. Run: ${BUILD_COMMAND}`,
+      );
+    }
+  }
 
   // The build records how the folder was asked for. A record written before
   // it did carries no options, and then only the summary's note can say that

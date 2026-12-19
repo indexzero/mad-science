@@ -115,6 +115,11 @@ export function stampUserScript(id) {
 // Two options make a core build that is not what the real one writes:
 //   stamped: false      the user scripts carry no digest of their own
 //   buildRecord: false  there is no build.json
+//
+// One option makes the bootstrap file what scripts/assemble.mjs writes today:
+//   pinEventHash: true  each user-script entry also carries `eventHash`, the
+//                       digest the script reports in its events (for a
+//                       script that carries none, the SHA-256 of its file)
 export async function writeSyntheticInputs(dir, options = {}) {
   const origins = options.origins ?? [LOOPBACK_ORIGIN];
   const scripts = options.scripts ?? [];
@@ -138,6 +143,7 @@ export async function writeSyntheticInputs(dir, options = {}) {
     const entry = {
       id: script.id,
       hash: sha256(bytes),
+      ...(options.pinEventHash === true ? { eventHash: eventHash ?? sha256(bytes) } : {}),
       runAt: script.runAt ?? 'document_idle',
       scope: {
         origin: script.origin ?? origins[0],

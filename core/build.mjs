@@ -125,8 +125,54 @@ function localImportsOnly(scriptRoot, scriptFile) {
         }
         return null;
       });
+      // The check above reads the path as it is written. A symbolic link
+      // inside an allowed directory can point anywhere, so every file is
+      // checked once more by its real path at the moment it is read.
+      context.onLoad({ filter: /.*/, namespace: 'file' }, (args) => {
+        let real;
+        try {
+          real = realpathSync(args.path);
+        } catch {
+          return null;
+        }
+        if (isInside(sourceRoot, real) || (scriptRoot !== null && isInside(scriptRoot, real))) return null;
+        return {
+          errors: [
+            {
+              text: `"${display(args.path)}" is a link to ${display(real)}, outside ${display(scriptRoot ?? sourceRoot)}; a bundled file must be inside it`,
+            },
+          ],
+        };
+      });
     },
   };
+}
+
+// Top-level entries of the user-scripts directory that look like scripts and
+// that the build does not use, each with the reason. A file left out without
+// a word looks the same as a script that was built and did nothing.
+function skippedScripts(entries, registry) {
+  const named = new Set();
+  if (registry !== null && typeof registry === 'object' && Array.isArray(registry.scripts)) {
+    for (const entry of registry.scripts) {
+      if (entry !== null && typeof entry === 'object' && typeof entry.file === 'string') named.add(entry.file);
+    }
+  }
+  const skipped = [];
+  for (const entry of entries) {
+    const name = entry.name;
+    if (!/\.(?:[cm]?js|[cm]?ts)$/i.test(name) || entry.isDirectory()) continue;
+    if (!entry.isFile()) {
+      skipped.push([name, entry.isSymbolicLink() ? 'it is a symbolic link, and a link is never followed' : 'it is not a regular file']);
+    } else if (named.has(name)) {
+      continue;
+    } else if (name.startsWith('.')) {
+      skipped.push([name, 'its name starts with a dot']);
+    } else if (!name.endsWith('.js')) {
+      skipped.push([name, 'a site script must end with ".js", and no registry entry names this file']);
+    }
+  }
+  return skipped.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
 async function bundle(options, scriptRoot, scriptFile) {
@@ -202,7 +248,7 @@ async function main(argv) {
 
   let allowlist = [];
   if (allowlistPath === null) {
-    notes.push('allowlist: none found; only loopback http rules can validate');
+    notes.push('allowlist: none found; no rule and no user script can validate without one');
   } else {
     const result = validateAllowlist(readJson(allowlistPath, 'allowlist'));
     for (const error of result.errors) problems.push(`${display(allowlistPath)}: ${error}`);
@@ -234,12 +280,16 @@ async function main(argv) {
     if (!statSync(scriptsPath).isDirectory()) {
       throw new BuildError(`user-scripts directory ${display(scriptsPath)} is not a directory`);
     }
-    const files = readdirSync(scriptsPath, { withFileTypes: true })
+    const entries = readdirSync(scriptsPath, { withFileTypes: true });
+    const files = entries
       .filter((entry) => entry.isFile())
       .map((entry) => entry.name)
       .sort();
     const registryPath = join(scriptsPath, REGISTRY_FILE);
     const registry = files.includes(REGISTRY_FILE) ? readJson(registryPath, 'registry') : null;
+    for (const [name, why] of skippedScripts(entries, registry)) {
+      notes.push(`userscripts: skipped "${name}": ${why}`);
+    }
     const result = collectUserScripts({ registry, files, allowlist });
     for (const error of result.errors) problems.push(`${display(scriptsPath)}: ${error}`);
     scripts = result.scripts.filter((script) => script.enabled);

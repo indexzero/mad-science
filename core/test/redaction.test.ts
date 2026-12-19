@@ -21,6 +21,13 @@ const SECRETS = {
   resourceQuery: 'RESOURCESECRET-1a2b',
   resourceFragment: 'RESFRAG-3c4d',
   title: 'TITLESECRET-5e6f',
+  // Text a page or a link can put in the pathname itself.
+  path: 'PATHSECRET-7d1c',
+  encodedPath: 'ENCODEDSECRET-2f9e',
+  // Text the page writes into the control after the rule was applied, and an
+  // id it gives the element a rule refers to.
+  laterText: 'LATERTEXT-6a0b',
+  laterId: 'LATERID-93cc',
   // The rule's own declared name is not page data, but events carry names of
   // attributes, never their values, so it must not appear either.
   ruleLabel: 'Home win, 2.10',
@@ -31,7 +38,7 @@ const URL_WITH_SECRETS = `${ORIGIN}/odds-cell.html?token=${SECRETS.query}&next=/
 
 const BODY = [
   `<main><h1>Odds</h1><p id="long">${LONG_TEXT}</p>`,
-  `<div id="list"><div data-testid="odds-home" data-account="${SECRETS.attribute}">2.10 ${SECRETS.pageText}</div></div>`,
+  `<div id="list"><div data-testid="odds-home" data-account="${SECRETS.attribute}">2.10</div></div>`,
   `<form><input id="stake" name="stake" value="${SECRETS.formAttribute}"><input type="password" value="${SECRETS.formAttribute}"></form>`,
   `<button data-testid="market-toggle">${SECRETS.pageText}</button><div id="market-panel">${SECRETS.pageText}</div>`,
   `<div data-testid="author" role="button" aria-label="${SECRETS.attribute}" tabindex="0">3.40</div>`,
@@ -50,7 +57,8 @@ const RULES = [
   oddsRule({
     id: 'market',
     selector: "[data-testid='market-toggle']",
-    patch: { 'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } } },
+    targetHasNativeRole: true,
+    patch: { 'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } }, 'aria-controls': 'market-panel' },
   }),
   oddsRule({ id: 'author', selector: "[data-testid='author']" }),
   oddsRule({ id: 'broken', patch: { role: 'button', title: SECRETS.attribute } }),
@@ -141,8 +149,22 @@ async function everythingReported(adapter: AdapterName): Promise<{ captured: Cap
   await sleep(80);
   late.remove();
   await sleep(80);
+  // The page rewrites the text of the patched control, then renames the
+  // element another rule refers to. Both make the core report drift, and a
+  // drift event names attributes, never the text or the id that changed.
+  const cell = doc.querySelector('[data-testid="odds-home"]') as Element;
+  (cell.firstChild as Text).data = SECRETS.laterText;
+  (doc.getElementById('market-panel') as Element).setAttribute('id', SECRETS.laterId);
+  await sleep(80);
   win.history.pushState({}, '', `/odds-cell.html?token=${SECRETS.query}-2#${SECRETS.fragment}-2`);
   win.dispatchEvent(new win.Event('hashchange'));
+  // A single-page route change that carries text in the path itself, raw and
+  // percent-encoded, with the query sign encoded as well.
+  win.history.pushState({}, '', `/account/${SECRETS.path}/statement`);
+  win.dispatchEvent(new win.PopStateEvent('popstate'));
+  win.history.pushState({}, '', `/search/${SECRETS.encodedPath}%3Ftoken%3D${SECRETS.encodedPath}`);
+  (doc.getElementById('long') as Element).setAttribute('title', 'x');
+  await sleep(80);
   win.history.pushState({}, '', `/elsewhere/${'x'.repeat(600)}?token=${SECRETS.query}`);
   win.dispatchEvent(new win.PopStateEvent('popstate'));
   await sleep(80);
@@ -176,6 +198,18 @@ for (const adapter of ['wkwebview', 'webextension'] as const) {
     assert.equal(text.includes('#'), false, 'no fragment survives anywhere');
     assert.equal(text.includes('token'), false);
     assert.equal(text.includes('session'), false);
+    // The path of every event is one a rule declares, or the placeholder.
+    for (const event of events) {
+      assert.ok(['/odds-cell.html', '/'].includes(event.path) || event.path === '', `path ${event.path}`);
+    }
+    assert.ok(
+      events.some((event) => event.kind === 'drift' && event.reason === 'schema' && event.attrs?.includes('aria-label')),
+      'the text change was reported as drift',
+    );
+    assert.ok(
+      events.some((event) => event.kind === 'drift' && event.reason === 'schema' && event.attrs?.includes('aria-controls')),
+      'the renamed reference was reported as drift',
+    );
   });
 
   test(`redaction: every event reported through ${adapter} is inside the closed schema`, async () => {
@@ -226,3 +260,36 @@ test('redaction: the webextension beacon body is exactly the sanitized event', a
     assert.deepEqual(JSON.parse(await captured.beacons[index].body.text()), (captured.sent[index] as any).event);
   }
 });
+
+// M9. The secrets above used to be planted in the query and the fragment only.
+// A document that is not the page of any rule reported its whole pathname.
+for (const adapter of ['wkwebview', 'webextension'] as const) {
+  test(`redaction: a pathname no rule declares never reaches an event through ${adapter}`, async () => {
+    for (const pathname of [
+      `/reset-password/${SECRETS.path};sid=${SECRETS.cookie}`,
+      `/search/${SECRETS.encodedPath}%3Ftoken%3D${SECRETS.query}`,
+      `/${SECRETS.path}`,
+      `/users/${SECRETS.path}@example.com/edit.html`,
+    ]) {
+      const dom = await page(BODY, { url: `${ORIGIN}${pathname}?x=1#f` });
+      const win: any = dom.window;
+      const captured = installHost(win, adapter);
+      win[BOOTSTRAP_KEY] = bootstrap(adapter, RULES);
+      assert.notEqual(boot(win), null);
+      win.history.pushState({}, '', `/odds-cell.html`);
+      win.dispatchEvent(new win.PopStateEvent('popstate'));
+      win.history.pushState({}, '', pathname);
+      win.dispatchEvent(new win.PopStateEvent('popstate'));
+      await sleep(80);
+      const events = received(captured);
+      assert.ok(events.some((event) => event.kind === 'ready'), 'the core started: the origin is on the allowlist');
+      assert.ok(events.some((event) => event.kind === 'reverted'), 'the run applied a rule and took it back');
+      const bodies = await Promise.all(captured.beacons.map((beacon) => beacon.body.text()));
+      const text = JSON.stringify([events, bodies]);
+      for (const secret of [SECRETS.path, SECRETS.encodedPath, SECRETS.cookie, SECRETS.query]) {
+        assert.equal(text.includes(secret), false, `${secret} leaked from ${pathname}`);
+      }
+      assert.deepEqual([...new Set(events.map((event) => event.path))].sort(), ['/', '/odds-cell.html'], pathname);
+    }
+  });
+}

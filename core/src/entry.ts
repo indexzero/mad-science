@@ -3,16 +3,22 @@
 // nothing; with an invalid one it reports `invalid-rule` when it can and does
 // nothing otherwise. It never throws into the page.
 //
+// On a document whose exact origin is neither on the allowlist nor the scope
+// origin of a rule it does nothing at all and reports nothing, whatever the
+// bootstrap holds. An extension's match patterns cannot name a port, so this
+// bundle is also injected on every other port of an allowlisted host.
+//
 // This is the composition root: the only module outside the adapters
 // directory that imports an adapter.
 
 import { createWebextensionHost } from './adapters/webextension.ts';
 import { createWkwebviewHost } from './adapters/wkwebview.ts';
-import { startCore } from './core.ts';
+import { runsOn, startCore } from './core.ts';
 import type { Core, Host } from './core.ts';
 import { ADAPTER_NAMES, makeEvent } from './events.ts';
 import type { BuildInfo } from './events.ts';
 import { validateAllowlist, validateBundle } from './schema.ts';
+import { UNDECLARED_PATH, documentPath, readContext } from './scope.ts';
 
 const BOOTSTRAP_KEY = '__A11Y_FIXER_BOOTSTRAP__';
 const BOOTSTRAP_KEYS = ['adapter', 'bundle', 'allowlist', 'build'];
@@ -66,9 +72,22 @@ function start(scope: any): Core | null {
       : createWebextensionHost({ scope, rules: bundle.rules, allowlist: allowlist.origins, declared });
   if (host === null) return null;
 
+  // An invalid allowlist lists no origin, so nothing is said anywhere.
+  const origin = runsOn(scope, bundle.rules, allowlist.origins);
+  if (origin === null) return null;
+
   const unknownKey = Object.keys(bootstrap).some((key) => !BOOTSTRAP_KEYS.includes(key));
   if (unknownKey || !allowlist.ok || !bundle.ok || build === null) {
-    host.report(makeEvent('invalid-rule', scope.location, scope.performance.now(), { reason: 'schema' }));
+    const context = readContext(scope);
+    const path =
+      context === null
+        ? UNDECLARED_PATH
+        : documentPath(
+            context,
+            bundle.rules.map((rule) => rule.scope),
+            allowlist.origins,
+          );
+    host.report(makeEvent('invalid-rule', origin, path, scope.performance.now(), { reason: 'schema' }));
     return null;
   }
 
@@ -77,6 +96,7 @@ function start(scope: any): Core | null {
     host,
     adapter,
     build,
+    allowlist: allowlist.origins,
     invalidRuleIds: bundle.invalid.map((entry) => entry.id),
   });
 }

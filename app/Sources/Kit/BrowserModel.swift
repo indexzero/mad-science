@@ -137,7 +137,7 @@ public final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegat
         case .success(let bundle):
             ruleState = "\(bundle.ruleCount) rules loaded. Core \(bundle.coreHash.prefix(12)), "
                 + "rules \(bundle.rulesHash.prefix(12))."
-            userScripts = bundle.userScripts.map { "\($0.id) (\($0.hash.prefix(12)))" }
+            userScripts = bundle.userScripts.map { "\($0.id) (\(($0.eventHash ?? $0.hash).prefix(12)))" }
         case .failure(let error):
             userScripts = []
             switch error {

@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  UNDECLARED_PATH,
   compilePathPattern,
   compileRuleScope,
   compileScriptScope,
+  contextOrigin,
+  documentPath,
   matchPathPattern,
   matchScope,
   parseOrigin,
   readContext,
+  scopePath,
 } from '../src/scope.ts';
 import type { CompiledScope } from '../src/scope.ts';
 import { ALLOWED, LIVE_ORIGIN, ORIGIN, page } from './support/dom.ts';
@@ -374,4 +378,96 @@ test('scope: a user-script scope needs an allowlisted exact origin and a valid p
   ]) {
     assert.equal(compileScriptScope(input, ALLOWED).ok, false, JSON.stringify(input));
   }
+});
+
+// N3. An http rule used to load for any loopback port, on or off the
+// allowlist, while a user script for the same origin was refused.
+test('scope: a loopback http origin off the allowlist is rejected by the loader', () => {
+  for (const input of [
+    { scheme: 'http', host: '127.0.0.1', port: 9999, path: '/x', frame: 'top' },
+    { scheme: 'http', host: 'localhost', port: 9999, pathname: '/*', frame: 'top' },
+    { scheme: 'http', host: 'localhost', port: 41731, path: '/odds-cell.html', frame: 'top' },
+  ]) {
+    const off = compileRuleScope(input, ALLOWED);
+    assert.equal(off.ok, false, JSON.stringify(input));
+    assert.deepEqual((off as { errors: string[] }).errors, ['scope origin is not on the allowlist']);
+  }
+  // With no allowlist at all, no rule loads, the fixture rule included.
+  assert.equal(compileRuleScope(EXACT, []).ok, false);
+  assert.equal(compileRuleScope(EXACT, [LIVE_ORIGIN]).ok, false);
+  assert.equal(compileRuleScope(EXACT, ALLOWED).ok, true);
+  assert.equal(compileRuleScope({ ...EXACT, host: 'localhost' }, ['http://localhost:41731']).ok, true);
+});
+
+function contextOf(href: string) {
+  const win: Record<string, unknown> = { location: { href } };
+  win.top = win;
+  const context = readContext(win);
+  assert.notEqual(context, null);
+  return context as NonNullable<typeof context>;
+}
+
+test('scope: contextOrigin is the exact origin of an http(s) document, and null for anything else', () => {
+  assert.equal(contextOrigin(contextOf(`${ORIGIN}/odds-cell.html?x=1#y`)), ORIGIN);
+  assert.equal(contextOrigin(contextOf('http://127.0.0.1:8888/notebooks/a.ipynb')), 'http://127.0.0.1:8888');
+  assert.equal(contextOrigin(contextOf('http://127.1:41731/x')), ORIGIN, 'another spelling of the same host');
+  assert.equal(contextOrigin(contextOf('https://sportsbook.example/event/1')), LIVE_ORIGIN);
+  assert.equal(contextOrigin(contextOf('https://sportsbook.example:443/event/1')), LIVE_ORIGIN);
+  assert.equal(contextOrigin(contextOf('https://sportsbook.example:8443/')), 'https://sportsbook.example:8443');
+  assert.equal(contextOrigin(contextOf(`http://user:pw@127.0.0.1:41731/odds-cell.html`)), null, 'user-info');
+  for (const href of ['about:blank', 'about:srcdoc', 'data:text/html,x', `blob:${ORIGIN}/abc`, 'file:///tmp/x.html']) {
+    assert.equal(contextOrigin(contextOf(href)), null, href);
+  }
+});
+
+// M9. `path` used to be the live pathname, so anything a page or a link put
+// in the address reached every event.
+test('scope: the path of an event is a declared value, never free text from the address', () => {
+  const exact = scope(EXACT);
+  const pattern = scope({ scheme: 'https', host: 'sportsbook.example', pathname: '/event/:id', frame: 'top' });
+  const subtree = scope({ scheme: 'https', host: 'sportsbook.example', pathname: '/event/*', frame: 'top' });
+  assert.equal(scopePath(exact), '/odds-cell.html');
+  assert.equal(scopePath(pattern), '/event/:id');
+  assert.equal(scopePath(subtree), '/event/*');
+
+  const scopes = [exact, subtree, pattern];
+  const at = (href: string, allowlist: readonly string[] = ALLOWED) => documentPath(contextOf(href), scopes, allowlist);
+  // The live pathname, when a scope of this origin names exactly that path.
+  assert.equal(at(`${ORIGIN}/odds-cell.html?token=SECRET#frag`), '/odds-cell.html');
+  // The source of the first matching pattern, never what the pattern matched.
+  assert.equal(at('https://sportsbook.example/event/SECRET-TOKEN-123'), '/event/*');
+  assert.equal(documentPath(contextOf('https://sportsbook.example/event/42'), [exact, pattern, subtree], ALLOWED), '/event/:id');
+  // No declared path matches: the address is not reported.
+  for (const href of [
+    'https://sportsbook.example/reset-password/TOKEN-abc123;sid=SESSIONSECRET',
+    'https://sportsbook.example/search/my%20private%20query%3Ftoken%3DSECRET',
+    'https://sportsbook.example/account.html',
+    'https://sportsbook.example/SECRET',
+    `${ORIGIN}/reset-password/TOKEN-abc123;sid=SESSIONSECRET?x=1#f`,
+    `${ORIGIN}/search/my%20private%20query%3Ftoken%3DSECRET`,
+    `${ORIGIN}/search/private.html`,
+    `${ORIGIN}/a%20b.html`,
+    `${ORIGIN}/.hidden.html`,
+    `${ORIGIN}/TOKEN-abc123`,
+    `${ORIGIN}/`,
+  ]) {
+    assert.equal(at(href), UNDECLARED_PATH, href);
+  }
+  assert.equal(UNDECLARED_PATH, '/');
+  // A scope of another origin declares nothing for this one.
+  assert.equal(at('http://127.0.0.1:8888/odds-cell.html'), UNDECLARED_PATH);
+  assert.equal(documentPath(contextOf('https://sportsbook.example/odds-cell.html'), [exact], ALLOWED), UNDECLARED_PATH);
+});
+
+test('scope: a page no scope declares has no path to report, on the fixture origin too', () => {
+  const at = (href: string, allowlist: readonly string[] = ALLOWED) => documentPath(contextOf(href), [], allowlist);
+  // There is no exemption for the harness's own fixture server: a flat
+  // file name is free text like any other pathname.
+  assert.equal(at(`${ORIGIN}/unmatched.html`), UNDECLARED_PATH);
+  assert.equal(at(`${ORIGIN}/odds-cell.native.html?trial=3`), UNDECLARED_PATH);
+  assert.equal(at(`${ORIGIN}/SECRET.html`), UNDECLARED_PATH);
+  assert.equal(at('http://127.0.0.1:8888/unmatched.html'), UNDECLARED_PATH);
+  assert.equal(at('http://localhost:41731/unmatched.html', [...ALLOWED, 'http://localhost:41731']), UNDECLARED_PATH);
+  assert.equal(at('https://sportsbook.example/unmatched.html'), UNDECLARED_PATH);
+  assert.equal(at(`${ORIGIN}/unmatched.html`, [LIVE_ORIGIN]), UNDECLARED_PATH);
 });

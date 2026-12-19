@@ -366,6 +366,11 @@ function loadUserscripts(root, origins, buildRecords, core) {
     return {
       id: script.id,
       hash,
+      // The digest the script reports in its `userscript-ran` events, which
+      // is what build.json records. It was checked against these bytes just
+      // above, so a host can join an event to this entry without a second
+      // file: `hash` pins the file, `eventHash` names it in an event.
+      eventHash: record.hash,
       runAt: script.runAt,
       scope: {
         origin: script.scope.origin,

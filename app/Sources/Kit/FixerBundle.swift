@@ -15,7 +15,14 @@ public struct FixerBundle: Sendable, Equatable {
 
     public struct UserScript: Sendable, Equatable {
         public let id: String
+        /// SHA-256 of the built file. It pins the bytes this host loads.
         public let hash: String
+        /// The digest the script reports in its `userscript-ran` events, as
+        /// the shared bootstrap file pins it. Match an event to a script by
+        /// this value, not by `hash`: a file cannot hold the SHA-256 of its
+        /// own bytes, so the two differ. Nil when the bootstrap file was
+        /// written before the format carried the key.
+        public let eventHash: String?
         public let runAt: RunAt
         public let source: String
     }
@@ -95,7 +102,20 @@ public struct FixerBundle: Sendable, Equatable {
                 guard let source = String(data: data, encoding: .utf8) else {
                     throw LoadError.malformed("core/dist/userscripts/\(id).iife.js")
                 }
-                scripts.append(UserScript(id: id, hash: hash, runAt: runAt, source: source))
+                var eventHash: String?
+                if let raw = entry["eventHash"] {
+                    guard let text = raw as? String, isSha256Hex(text) else {
+                        throw LoadError.malformed("core/dist/bootstrap.json userscripts")
+                    }
+                    // Not taken on trust: it is the digest these bytes carry
+                    // of themselves, or their SHA-256 when they carry none.
+                    guard text == (digestCarried(by: source) ?? hash) else {
+                        throw LoadError.hashMismatch("core/dist/userscripts/\(id).iife.js eventHash")
+                    }
+                    eventHash = text
+                }
+                scripts.append(
+                    UserScript(id: id, hash: hash, eventHash: eventHash, runAt: runAt, source: source))
             }
         }
 
@@ -111,6 +131,36 @@ public struct FixerBundle: Sendable, Equatable {
 
     public static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func isSha256Hex(_ text: String) -> Bool {
+        text.utf16.count == 64 && FixerEventValidator.isHex(text)
+    }
+
+    /// The digest a user-script bundle carries of itself, or nil when it
+    /// carries none.
+    ///
+    /// The core build hashes each bundle while 64 zeros stand where the digest
+    /// will go, then writes the digest over them. A candidate is that digest
+    /// when it appears in the text exactly once and putting the zeros back
+    /// reproduces it.
+    public static func digestCarried(by source: String) -> String? {
+        guard let pattern = try? NSRegularExpression(
+            pattern: "(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+        else { return nil }
+        let text = source as NSString
+        var candidates: [String] = []
+        for match in pattern.matches(in: source, range: NSRange(location: 0, length: text.length)) {
+            let candidate = text.substring(with: match.range)
+            if !candidates.contains(candidate) { candidates.append(candidate) }
+        }
+        let zeros = String(repeating: "0", count: 64)
+        let own = candidates.filter { candidate in
+            let parts = source.components(separatedBy: candidate)
+            guard parts.count == 2 else { return false }
+            return sha256Hex(Data(parts.joined(separator: zeros).utf8)) == candidate
+        }
+        return own.count == 1 ? own[0] : nil
     }
 
     private static func read(_ url: URL, label: String) throws -> Data {

@@ -240,9 +240,8 @@ test('events: a hostile object cannot make the sanitizer throw', () => {
   assert.equal(sanitizeEvent(getter), null);
 });
 
-test('events: makeEvent stamps the document origin and pathname only', () => {
-  const location = { origin: ORIGIN, pathname: '/odds-cell.html', href: `${ORIGIN}/odds-cell.html?token=abc#x`, search: '?token=abc' };
-  assert.deepEqual(makeEvent('drift', location, 3, { ruleId: 'r', matchCount: 2 }), {
+test('events: makeEvent stamps the origin and the declared path it is given, and nothing else', () => {
+  assert.deepEqual(makeEvent('drift', ORIGIN, '/odds-cell.html', 3, { ruleId: 'r', matchCount: 2 }), {
     v: 1,
     kind: 'drift',
     t: 3,
@@ -251,6 +250,8 @@ test('events: makeEvent stamps the document origin and pathname only', () => {
     ruleId: 'r',
     matchCount: 2,
   });
+  // It takes no location object, so it cannot read the address of the page.
+  assert.equal(makeEvent.length, 4);
   assert.deepEqual(readyFields('wkwebview', { product: 'WKWebView', version: '605.1.15', engine: 'WebKit' }, BUILD), {
     adapter: 'wkwebview',
     browser: { product: 'WKWebView', version: '605.1.15', engine: 'WebKit' },

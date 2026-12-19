@@ -3,8 +3,16 @@
 //
 //   node scripts/check-portability.mjs [--root <dir>]
 //
-// Scans every .ts file under <root>/src (default: the core directory) as raw
-// text, comments included, and exits 1 on any violation:
+// Scans every file under <root>/src (default: the core directory) as raw text,
+// comments included, and exits 1 on any violation. Every file, whatever its
+// extension: the bundler follows an import to a .js or .json file as readily
+// as to a .ts file, and a file that is bundled but not scanned is a hole.
+//
+// The check proves something only if it looked at the core. It therefore
+// fails, instead of passing on nothing, when the tree holds no source file,
+// when either bundle entry is missing, when an import leaves src or names a
+// file that is not there, and when a file under src is a link to one outside
+// it. The violations themselves:
 //
 // - outside src/adapters/: any mention of the host identifiers `webkit`,
 //   `chrome`, or `browser`, and any import of an adapter. Two exemptions, both
@@ -15,8 +23,8 @@
 //   page-visible markers and globals, storage, form values, and any import
 //   that is not a relative local file.
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HOST_GLOBALS = ['globalThis', 'window', 'self', 'top', 'parent', 'frames', 'this'];
@@ -67,14 +75,38 @@ const FORBIDDEN = [
   { name: 'non-local import', pattern: /\bfrom\s+['"`](?!\.{1,2}\/)|\bimport\s+['"`](?!\.{1,2}\/)/ },
 ];
 
+// The two files the build bundles from: the core's entry, and the launcher
+// compiled into every user-script bundle. A tree without them is not the core.
+export const ENTRIES = ['src/entry.ts', 'src/adapters/userscript.ts'];
+
+// What the bundler tries, in order, for a specifier with no file of its own.
+const RESOLUTIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '/index.ts', '/index.js'];
+
 function listSources(directory) {
   const found = [];
   for (const name of readdirSync(directory).sort()) {
     const path = join(directory, name);
     if (statSync(path).isDirectory()) found.push(...listSources(path));
-    else if (name.endsWith('.ts')) found.push(path);
+    else found.push(path);
   }
   return found;
+}
+
+function isInside(directory, path) {
+  const local = relative(directory, path);
+  return local !== '' && !local.startsWith('..') && !isAbsolute(local);
+}
+
+// The file a relative import names, as the bundler would find it, or null.
+function resolveImport(importer, specifier) {
+  const base = resolve(dirname(importer), specifier);
+  const candidates = RESOLUTIONS.map((suffix) => `${base}${suffix}`);
+  // A TypeScript source may name its sibling by the .js it would compile to.
+  if (/\.[cm]?js$/.test(base)) candidates.push(base.replace(/js$/, 'ts'));
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
 }
 
 // True when this mention of `browser` is the event-schema key and nothing
@@ -116,14 +148,31 @@ export function checkFile(file, text) {
 
 export function checkTree(root) {
   const sourceRoot = join(root, 'src');
+  const realRoot = realpathSync(sourceRoot);
   const violations = [];
-  let files = 0;
-  for (const path of listSources(sourceRoot)) {
+  const sources = listSources(sourceRoot);
+  for (const path of sources) {
     const file = relative(root, path).split(sep).join('/');
-    violations.push(...checkFile(file, readFileSync(path, 'utf8')));
-    files += 1;
+    const text = readFileSync(path, 'utf8');
+    violations.push(...checkFile(file, text));
+    // A link out of the tree is bundled as if it were part of it.
+    const real = realpathSync(path);
+    if (!isInside(realRoot, real)) violations.push(`${file}:1: a link to a file outside src: ${real}`);
+    // Every import must land on a file this run scans.
+    text.split('\n').forEach((line, offset) => {
+      for (const found of line.matchAll(/\b(?:from|import)\s+['"`](\.{1,2}\/[^'"`]*)['"`]/g)) {
+        const target = resolveImport(path, found[1]);
+        if (target === null) {
+          violations.push(`${file}:${offset + 1}: import of a file that does not exist: ${found[1]}`);
+        } else if (!isInside(realRoot, realpathSync(target))) {
+          violations.push(`${file}:${offset + 1}: import that leaves src: ${found[1]}`);
+        }
+      }
+    });
   }
-  return { files, violations };
+  const scanned = new Set(sources.map((path) => relative(root, path).split(sep).join('/')));
+  const missing = ENTRIES.filter((entry) => !scanned.has(entry));
+  return { files: sources.length, violations, missing };
 }
 
 function main(argv) {
@@ -143,6 +192,17 @@ function main(argv) {
   } catch (error) {
     console.error(`check-portability: cannot read ${join(root, 'src')}: ${error.message}`);
     return 2;
+  }
+  const where = relative(process.cwd(), join(root, 'src')) || '.';
+  if (result.files === 0) {
+    console.error(`check-portability: no source file under ${where}; nothing was checked, so nothing passed`);
+    return 1;
+  }
+  if (result.missing.length > 0) {
+    console.error(
+      `check-portability: ${where} is not the core: ${result.missing.join(' and ')} ${result.missing.length === 1 ? 'is' : 'are'} missing (${result.files} file(s) found)`,
+    );
+    return 1;
   }
   if (result.violations.length > 0) {
     for (const violation of result.violations) console.error(violation);

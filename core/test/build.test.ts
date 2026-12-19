@@ -319,6 +319,102 @@ test('build: a user script may import only local files in its own directory', ()
   }
 });
 
+// N4. The import check read the path as written, so a link inside the
+// directory that pointed out of it was bundled.
+test('build: a link inside the user-scripts directory that points outside it is refused', () => {
+  const outside = join(scratch(), 'secret.js');
+  writeFileSync(outside, "export const describe = () => 'SECRET-FROM-OUTSIDE';\n");
+
+  // A helper that is a link to a file outside the directory.
+  const helper = inputs();
+  rmSync(join(helper.scripts, 'lib', 'describe.js'));
+  symlinkSync(outside, join(helper.scripts, 'lib', 'describe.js'));
+  const helperResult = build(helper);
+  assert.equal(helperResult.status, 1);
+  assert.match(helperResult.stderr, /user script "fixture-promo-focus\.js"/);
+  assert.match(helperResult.stderr, /is a link to .*secret\.js, outside .*a bundled file must be inside it/);
+  assert.deepEqual(listing(helper.out), [], 'nothing is written');
+
+  // A registry script that is itself such a link.
+  const direct = inputs();
+  rmSync(join(direct.scripts, 'fixture-promo-focus.js'));
+  symlinkSync(outside, join(direct.scripts, 'fixture-promo-focus.js'));
+  const directResult = build(direct);
+  assert.equal(directResult.status, 1);
+  assert.deepEqual(listing(direct.out), []);
+
+  // A link that stays inside the directory is still a local file.
+  const inside = inputs();
+  writeFileSync(join(inside.scripts, 'lib', 'real.js'), "export function describe() { return 'en'; }\n");
+  rmSync(join(inside.scripts, 'lib', 'describe.js'));
+  symlinkSync(join(inside.scripts, 'lib', 'real.js'), join(inside.scripts, 'lib', 'describe.js'));
+  const insideResult = build(inside);
+  assert.equal(insideResult.status, 0, insideResult.stderr);
+  assert.ok(!readFileSync(join(inside.out, 'userscripts', 'fixture-promo-focus.iife.js'), 'utf8').includes('SECRET'));
+});
+
+// N4. A file the build left out was left out without a word.
+test('build: every script-like file it does not use is named, with the reason', () => {
+  const input = inputs();
+  const outside = join(scratch(), 'elsewhere.js');
+  writeFileSync(outside, 'export default function run() {}\n');
+  symlinkSync(outside, join(input.scripts, 'whatslip.com%2flinked.js'));
+  writeFileSync(join(input.scripts, 'whatslip.com%2fmodule.mjs'), 'export default function run() {}\n');
+  writeFileSync(join(input.scripts, '.whatslip.com.js'), 'export default function run() {}\n');
+  writeFileSync(join(input.scripts, 'notes.md'), 'not a script\n');
+  mkdirSync(join(input.scripts, 'vendor.js'));
+
+  const result = build(input);
+  assert.equal(result.status, 0, result.stderr);
+  const skipped = result.stdout.split('\n').filter((line) => line.startsWith('userscripts: skipped'));
+  assert.deepEqual(skipped, [
+    'userscripts: skipped ".whatslip.com.js": its name starts with a dot',
+    'userscripts: skipped "whatslip.com%2flinked.js": it is a symbolic link, and a link is never followed',
+    'userscripts: skipped "whatslip.com%2fmodule.mjs": a site script must end with ".js", and no registry entry names this file',
+  ]);
+  // None of them was built, and the scripts that are used are not listed.
+  assert.deepEqual(listing(join(input.out, 'userscripts')), [
+    'fixture-promo-focus.iife.js',
+    'site-whatslip.com-2fevents-2f-.iife.js',
+  ]);
+
+  // With nothing left out, nothing is said.
+  const clean = build(inputs());
+  assert.equal(clean.status, 0);
+  assert.equal(clean.stdout.includes('skipped'), false);
+});
+
+// N4. Two spellings of one scope used to build as two scripts on one page.
+test('build: site-script names that are a second spelling of a scope fail the build', () => {
+  const script = 'export default function run() {}\n';
+  const cases: [string, Record<string, string>, RegExp][] = [
+    ['an encoded host letter', { '%77hatslip.com.js': script }, /site script "%77hatslip\.com\.js": the host may use "%" only as %3a/],
+    ['an encoded *', { 'whatslip.com%2f%2a.js': script }, /site script "whatslip\.com%2f%2a\.js": a "\*" is written as it is/],
+    ['a trailing encoded space', { 'whatslip.com%2fadmin%20.js': script }, /site script "whatslip\.com%2fadmin%20\.js": the pathname may use "%" only/],
+    [
+      'two names for one scope',
+      { 'whatslip.com.js': script, 'whatslip.com%2f*.js': script },
+      /site script "whatslip\.com\.js": its scope https:\/\/whatslip\.com\/\* is already the scope of site script "whatslip\.com%2f\*\.js"/,
+    ],
+  ];
+  for (const [label, files, why] of cases) {
+    const input = inputs({ registry: null, files });
+    const result = build(input);
+    assert.equal(result.status, 1, label);
+    assert.match(result.stderr, why, label);
+    assert.deepEqual(listing(input.out), [], label);
+  }
+});
+
+// N3. With no allowlist a loopback rule used to validate; now no rule does.
+test('build: a rule for a loopback origin that is not on the allowlist fails the build', () => {
+  const offList = inputs({ allowlist: { version: 1, origins: [SITE] }, registry: null, files: {} });
+  const result = build(offList);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /rule "fixture-odds-cell": scope origin is not on the allowlist/);
+  assert.deepEqual(listing(offList.out), []);
+});
+
 test('build: an input named on the command line must exist; a bad flag is an error', () => {
   const input = inputs();
   const missing = runBuild(['--rules', join(input.root, 'nope.json'), '--outdir', input.out]);
@@ -343,7 +439,7 @@ test('build: with no default inputs it builds the core alone and says so', () =>
   const result = runBuild([], join(copy, 'build.mjs'));
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /rules: none found; built the core alone/);
-  assert.match(result.stdout, /allowlist: none found/);
+  assert.match(result.stdout, /allowlist: none found; no rule and no user script can validate without one/);
   assert.match(result.stdout, /userscripts: no directory found; none built/);
   assert.deepEqual(listing(join(copy, 'dist')), ['build.json', 'fixer.iife.js']);
   const manifest = JSON.parse(readFileSync(join(copy, 'dist', 'build.json'), 'utf8'));
@@ -393,6 +489,8 @@ test('build: the built core runs as a classic script and repairs the page', asyn
     assert.equal(cell.getAttribute('aria-label'), 'Home win, 2.10');
     assert.equal(cell.getAttribute('tabindex'), '0');
     cell.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    assert.equal(clicks, 0, 'the key is decided after it has been dispatched');
+    await sleep(20);
     assert.equal(clicks, 1);
     assert.deepEqual(Object.getOwnPropertyNames(win).sort(), globalsBefore, 'the bundle leaves no global behind');
     assert.deepEqual(

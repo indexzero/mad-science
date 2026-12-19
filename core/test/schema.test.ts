@@ -52,6 +52,7 @@ test('schema: one fully valid bundle loads', () => {
       scope: { ...SCOPE, path: '/market-disclosure.html' },
       selector: "[data-testid='market-toggle']",
       expectedMatches: 1,
+      targetHasNativeRole: true,
       patch: {
         'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } },
         'aria-controls': 'market-panel',
@@ -81,11 +82,9 @@ test('schema: one fully valid bundle loads', () => {
         role: 'region',
         'aria-labelledby': 'slip-title slip-count',
         'aria-describedby': 'slip-help',
+        'aria-controls': 'slip-list',
         'aria-live': 'polite',
         'aria-atomic': 'true',
-        'aria-modal': 'false',
-        'aria-selected': { bind: { selector: '#slip', when: 'present' } },
-        'aria-invalid': { bind: { selector: '#slip-error', when: 'visible' } },
         tabindex: '-1',
         keyboardActivation: false,
       },
@@ -211,34 +210,101 @@ test('schema: attribute values are restricted', () => {
   rejects(oddsRule({ patch: { role: 'dialog', 'aria-modal': 'yes' } }), /aria-modal must be "true" or "false"/, 'aria-modal');
 });
 
+// A state is only loadable on a role that supports it, so each case below
+// declares a native role, which is checked against the element on apply.
+const onNative = (patch: Record<string, unknown>) => oddsRule({ patch, targetHasNativeRole: true });
+
 test('schema: a state attribute takes a binding, never a literal', () => {
   for (const name of ['aria-expanded', 'aria-selected', 'aria-pressed', 'aria-invalid']) {
-    rejects(oddsRule({ patch: { [name]: 'true' } }), /must be a binding/, `${name} literal`);
-    rejects(oddsRule({ patch: { [name]: true } }), /must be a binding/, `${name} boolean`);
-    rejects(oddsRule({ patch: { [name]: {} } }), /bind must be an object/, `${name} empty`);
-    rejects(oddsRule({ patch: { [name]: { bind: { when: 'visible' } } } }), /bind\.selector/, `${name} no selector`);
-    rejects(oddsRule({ patch: { [name]: { bind: { selector: '#p', when: 'hidden' } } } }), /bind\.when/, `${name} when`);
+    rejects(onNative({ [name]: 'true' }), /must be a binding/, `${name} literal`);
+    rejects(onNative({ [name]: true }), /must be a binding/, `${name} boolean`);
+    rejects(onNative({ [name]: {} }), /bind must be an object/, `${name} empty`);
+    rejects(onNative({ [name]: { bind: { when: 'visible' } } }), /bind\.selector/, `${name} no selector`);
+    rejects(onNative({ [name]: { bind: { selector: '#p', when: 'hidden' } } }), /bind\.when/, `${name} when`);
     rejects(
-      oddsRule({ patch: { [name]: { bind: { selector: '#p', when: 'has-class' } } } }),
+      onNative({ [name]: { bind: { selector: '#p', when: 'has-class' } } }),
       /bind\.class must be one class name/,
       `${name} has-class without class`,
     );
     rejects(
-      oddsRule({ patch: { [name]: { bind: { selector: '#p', when: 'has-class', class: 'a b' } } } }),
+      onNative({ [name]: { bind: { selector: '#p', when: 'has-class', class: 'a b' } } }),
       /bind\.class must be one class name/,
       `${name} two classes`,
     );
     rejects(
-      oddsRule({ patch: { [name]: { bind: { selector: '#p', when: 'visible', class: 'open' } } } }),
+      onNative({ [name]: { bind: { selector: '#p', when: 'visible', class: 'open' } } }),
       /bind\.class is only allowed/,
       `${name} stray class`,
     );
-    accepts(oddsRule({ patch: { [name]: { bind: { selector: '#p', when: 'present' } } } }), `${name} present`);
-    accepts(
-      oddsRule({ patch: { [name]: { bind: { selector: '#p', when: 'has-class', class: 'open' } } } }),
-      `${name} has-class`,
+    accepts(onNative({ [name]: { bind: { selector: '#p', when: 'present' } } }), `${name} present`);
+    accepts(onNative({ [name]: { bind: { selector: '#p', when: 'has-class', class: 'open' } } }), `${name} has-class`);
+  }
+});
+
+// M5. Each of these loaded before: a state the control cannot have.
+test('schema: a state needs a role, and a role that supports it', () => {
+  const bound = { bind: { selector: '#p', when: 'visible' } };
+  for (const name of ['aria-expanded', 'aria-selected', 'aria-pressed', 'aria-invalid']) {
+    rejects(oddsRule({ patch: { [name]: bound } }), /a state attribute needs a role/, `${name} on an element with no role`);
+    rejects(
+      oddsRule({ patch: { [name]: bound }, targetHasNativeRole: false }),
+      /a state attribute needs a role/,
+      `${name}, native role denied`,
     );
   }
+  rejects(oddsRule({ patch: { 'aria-modal': 'true' } }), /a state attribute needs a role/, 'aria-modal on no role');
+
+  // The small role-to-state table: of the roles a patch may set, a button
+  // can be pressed or expanded, a link can be expanded, and nothing else
+  // takes any of the four.
+  const supported: Record<string, string[]> = { button: ['aria-expanded', 'aria-pressed'], link: ['aria-expanded'] };
+  for (const role of ['button', 'link', 'dialog', 'alert', 'status', 'region', 'group', 'list', 'listitem']) {
+    for (const name of ['aria-expanded', 'aria-selected', 'aria-pressed', 'aria-invalid']) {
+      const rule = oddsRule({ patch: { role, [name]: bound } });
+      if ((supported[role] ?? []).includes(name)) accepts(rule, `${name} on ${role}`);
+      else rejects(rule, new RegExp(`patch\\.${name} is not supported on role "${role}"`), `${name} on ${role}`);
+    }
+    const modal = oddsRule({ patch: { role, 'aria-modal': 'true' } });
+    if (role === 'dialog') accepts(modal, 'aria-modal on dialog');
+    else rejects(modal, new RegExp(`patch\\.aria-modal is not supported on role "${role}"`), `aria-modal on ${role}`);
+  }
+});
+
+test('schema: one binding cannot give several matches one state', () => {
+  const bound = { bind: { selector: '#p1', when: 'visible' } };
+  rejects(
+    oddsRule({ selector: '.toggle', expectedMatches: 3, patch: { 'aria-expanded': bound }, targetHasNativeRole: true }),
+    /a state binding needs "expectedMatches": 1/,
+    'three toggles, one panel',
+  );
+  rejects(
+    oddsRule({ selector: '.tab', expectedMatches: 2, patch: { role: 'button', 'aria-pressed': bound } }),
+    /a state binding needs "expectedMatches": 1/,
+    'two buttons, one state',
+  );
+  accepts(oddsRule({ expectedMatches: 1, patch: { 'aria-expanded': bound }, targetHasNativeRole: true }), 'one toggle');
+  // Attributes that are not states may still go to several matches.
+  accepts(oddsRule({ selector: '.cell', expectedMatches: 3, patch: { role: 'listitem' } }), 'three list items');
+});
+
+test('schema: a binding to an element that is always there is a literal, and is rejected', () => {
+  for (const selector of ['html', 'body', ':root', '*', ' HTML ', 'Body', '#panel, html', '*, #panel']) {
+    for (const when of ['present', 'visible']) {
+      rejects(
+        onNative({ 'aria-pressed': { bind: { selector, when } } }),
+        /bind\.selector must name an element that can change/,
+        `${selector} ${when}`,
+      );
+    }
+    rejects(
+      onNative({ 'aria-pressed': { bind: { selector, when: 'has-class', class: 'open' } } }),
+      /bind\.selector must name an element that can change/,
+      `${selector} has-class`,
+    );
+  }
+  // A class on the body is written as a selector that can stop matching.
+  accepts(onNative({ 'aria-expanded': { bind: { selector: 'body.menu-open', when: 'present' } } }), 'body.menu-open');
+  accepts(onNative({ 'aria-expanded': { bind: { selector: 'html > body > #panel', when: 'visible' } } }), 'a descendant');
 });
 
 test('schema: a naming attribute needs a role', () => {
@@ -267,24 +333,41 @@ test('schema: expectedMatches must be a positive integer', () => {
   accepts(oddsRule({ expectedMatches: 3 }), 'three');
 });
 
-test('schema: keyboardActivation needs the button role', () => {
-  rejects(
-    oddsRule({ patch: { role: 'link', tabindex: '0', keyboardActivation: true } }),
-    /keyboardActivation requires patch\.role "button"/,
-    'link role',
-  );
+test('schema: keyboardActivation needs a role the keyboard activates, and a place in the tab order', () => {
+  for (const role of ['dialog', 'alert', 'status', 'region', 'group', 'list', 'listitem']) {
+    rejects(
+      oddsRule({ patch: { role, tabindex: '0', keyboardActivation: true } }),
+      /keyboardActivation requires patch\.role "button" or "link"/,
+      `role ${role}`,
+    );
+  }
   rejects(
     oddsRule({ patch: { tabindex: '0', keyboardActivation: true } }),
-    /keyboardActivation requires patch\.role "button"/,
+    /keyboardActivation requires patch\.role "button" or "link"/,
     'no role',
   );
   rejects(
-    oddsRule({ patch: { 'aria-label': 'Go', keyboardActivation: true }, targetHasNativeRole: true }),
-    /keyboardActivation requires patch\.role "button"/,
+    oddsRule({ patch: { 'aria-label': 'Go', tabindex: '0', keyboardActivation: true }, targetHasNativeRole: true }),
+    /keyboardActivation requires patch\.role "button" or "link"/,
     'native role only',
   );
   rejects(oddsRule({ patch: { role: 'button', keyboardActivation: 'true' } }), /must be a boolean/, 'string');
   accepts(oddsRule({ patch: { role: 'link', keyboardActivation: false } }), 'false needs no role');
+
+  // M5. A control that answers keys it can never receive.
+  rejects(
+    oddsRule({ patch: { role: 'button', keyboardActivation: true } }),
+    /keyboardActivation requires patch\.tabindex "0"/,
+    'no tabindex',
+  );
+  rejects(
+    oddsRule({ patch: { role: 'button', tabindex: '-1', keyboardActivation: true } }),
+    /keyboardActivation requires patch\.tabindex "0"/,
+    'tabindex -1',
+  );
+  accepts(oddsRule({ patch: { role: 'button', tabindex: '0', keyboardActivation: true } }), 'button in the tab order');
+  // A link is activated by Enter; see the keyboard tests.
+  accepts(oddsRule({ patch: { role: 'link', tabindex: '0', keyboardActivation: true } }), 'link in the tab order');
 });
 
 test('schema: a malformed or contradictory expect is rejected', () => {
@@ -337,6 +420,46 @@ test('schema: a malformed or contradictory expect is rejected', () => {
     oddsRule({ expect: { resources: [{ path: '/api/slip/add', initiatorType: 'FETCH' }] } }),
     /initiatorType must be/,
     'initiator type',
+  );
+});
+
+// M9. A resource is expected on the document's own origin unless the rule
+// names another, which must be one exact origin.
+test('schema: a resource may name the one exact origin that serves it', () => {
+  const [rule] = load(
+    oddsRule({
+      expect: {
+        resources: [
+          { path: '/api/slip/add', initiatorType: 'fetch' },
+          { path: '/api/slip/add', initiatorType: 'fetch', origin: 'https://api.sportsbook.example' },
+          { path: '/v1/odds', initiatorType: 'fetch', origin: 'https://api.sportsbook.example:443' },
+        ],
+      },
+    }),
+  ).rules;
+  assert.deepEqual(rule.expect?.resources, [
+    { path: '/api/slip/add', initiatorType: 'fetch' },
+    { path: '/api/slip/add', initiatorType: 'fetch', origin: 'https://api.sportsbook.example' },
+    { path: '/v1/odds', initiatorType: 'fetch', origin: 'https://api.sportsbook.example' },
+  ]);
+  for (const origin of ['https://*.sportsbook.example', 'https://api.sportsbook.example/', 'api.sportsbook.example', 'http://api.sportsbook.example', 7, null]) {
+    rejects(
+      oddsRule({ expect: { resources: [{ path: '/api/slip/add', initiatorType: 'fetch', origin }] } }),
+      /expect\.resources\[0\]\.origin/,
+      `origin ${String(origin)}`,
+    );
+  }
+  rejects(
+    oddsRule({
+      expect: {
+        resources: [
+          { path: '/api/slip/add', initiatorType: 'fetch', origin: 'https://api.sportsbook.example' },
+          { path: '/api/slip/add', initiatorType: 'beacon', origin: 'https://api.sportsbook.example:443' },
+        ],
+      },
+    }),
+    /contradictory.*repeats a path/,
+    'one origin and path, twice',
   );
 });
 

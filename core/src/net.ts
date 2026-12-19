@@ -1,14 +1,18 @@
 // Resource signatures. A PerformanceObserver reports (origin, pathname,
-// initiatorType) for resources whose pathname an in-scope rule expects. It
-// reads no method, header, or body, and it wraps nothing.
+// initiatorType) for resources an in-scope rule expects: the declared
+// pathname, on the document's own origin or on the origin the rule names. A
+// resource from any other origin is never reported, so an origin in an event
+// is always a declared one. It reads no method, header, or body, and it wraps
+// nothing.
 
 import { INITIATOR_TYPES } from './events.ts';
 import type { ResourceSignature } from './events.ts';
 
 export type ResourceObserverOptions = {
   readonly window: any;
-  // Pathnames named by the expect.resources of rules that are in scope now.
-  readonly paths: () => ReadonlySet<string>;
+  // The resources that rules in scope now expect, each as its origin followed
+  // by its pathname.
+  readonly expected: () => ReadonlySet<string>;
   readonly report: (signature: ResourceSignature) => void;
   // Called once if the per-document limit is reached; observation then stops.
   readonly onLimit?: () => void;
@@ -48,8 +52,8 @@ export function observeResources(options: ResourceObserverOptions): ResourceObse
       } catch {
         continue;
       }
-      if (wanted === null) wanted = options.paths();
-      if (!wanted.has(url.pathname)) continue;
+      if (wanted === null) wanted = options.expected();
+      if (!wanted.has(`${url.origin}${url.pathname}`)) continue;
       if (sent >= limit) {
         stop();
         if (options.onLimit !== undefined) options.onLimit();

@@ -278,9 +278,12 @@ test('gate: leaving scope aborts the signal and reports scope-left once', async 
     events.map((event) => [event.kind, event.path, event.scriptId, event.hash]),
     [
       ['userscript-ran', '/promo-overlay.html', 'fixture-promo-focus', HASH],
-      ['scope-left', '/odds-cell.html', 'fixture-promo-focus', HASH],
+      // Every event of a script names the script's own declared pathname,
+      // not the address the page moved to.
+      ['scope-left', '/promo-overlay.html', 'fixture-promo-focus', HASH],
     ],
   );
+  assert.equal(JSON.stringify(events).includes('odds-cell'), false);
   // Coming back does not run the script a second time in the same document.
   win.history.pushState({}, '', '/promo-overlay.html');
   win.dispatchEvent(new win.PopStateEvent('popstate'));
@@ -310,6 +313,210 @@ test('gate: a document that enters scope later runs the script then', async () =
   win.dispatchEvent(new win.PopStateEvent('popstate'));
   assert.equal(calls.length, 1);
   assert.deepEqual(events.map((event) => event.kind), ['userscript-ran']);
+});
+
+// M8. history.pushState and replaceState fire no event, so a gate that
+// listened only for popstate and hashchange never learned of a route change
+// on a single-page site: a page-scoped script kept acting on every later
+// route, and a script out of scope at load never started.
+test('gate: pushState out of scope is noticed from the document changing, with no history event', async () => {
+  const ticks = { count: 0 };
+  const { events, calls, gate, win } = await gated(`${ORIGIN}/promo-overlay.html`, {}, ({ signal, window }) => {
+    const timer = window.setInterval(() => {
+      if (!signal.aborted) ticks.count += 1;
+    }, 10);
+    signal.addEventListener('abort', () => window.clearInterval(timer));
+  });
+  try {
+    win.history.pushState({}, '', '/account/deposit');
+    // A route change redraws something.
+    win.document.body.setAttribute('class', 'route-deposit');
+    win.document.body.append(win.document.createElement('section'));
+    assert.equal(gate.state(), 'ran', 'the check is debounced, not made on every record');
+    await sleep(120);
+    assert.equal(gate.state(), 'left');
+    assert.equal(calls[0].signal.aborted, true);
+    assert.deepEqual(events.map((event) => [event.kind, event.path]), [
+      ['userscript-ran', '/promo-overlay.html'],
+      ['scope-left', '/promo-overlay.html'],
+    ]);
+    const stoppedAt = ticks.count;
+    await sleep(60);
+    assert.equal(ticks.count, stoppedAt, 'the script’s own timer stopped with the signal');
+  } finally {
+    // The script's timer runs for as long as its signal is not aborted. End
+    // it with the window, so a gate that never signals fails this test
+    // instead of keeping the test process alive.
+    win.close();
+  }
+});
+
+test('gate: replaceState out of scope is noticed from a change of text alone', async () => {
+  const { events, gate, win } = await gated(`${ORIGIN}/promo-overlay.html`);
+  win.history.replaceState({}, '', '/login');
+  (win.document.querySelector('h1').firstChild as Text).data = 'Log in';
+  await sleep(120);
+  assert.equal(gate.state(), 'left');
+  assert.deepEqual(events.map((event) => event.kind), ['userscript-ran', 'scope-left']);
+});
+
+test('gate: pushState into scope starts a script that was out of scope at load', async () => {
+  const { events, calls, gate, win } = await gated(`${ORIGIN}/home`);
+  assert.equal(gate.state(), 'waiting');
+  win.history.pushState({}, '', '/promo-overlay.html');
+  win.document.body.setAttribute('class', 'route-promo');
+  await sleep(120);
+  assert.equal(gate.state(), 'ran');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(events.map((event) => [event.kind, event.path]), [['userscript-ran', '/promo-overlay.html']]);
+  // And it still runs once only, however the document goes on changing.
+  win.document.body.setAttribute('class', 'again');
+  await sleep(120);
+  assert.equal(calls.length, 1);
+});
+
+test('gate: a change of the document inside the scope neither reruns nor signals the script', async () => {
+  const { events, calls, gate, win } = await gated(`${ORIGIN}/event/42`, {
+    scope: { origin: ORIGIN, pathname: '/event/:id', frame: 'top' },
+  });
+  win.history.pushState({}, '', '/event/43');
+  win.document.body.setAttribute('class', 'x');
+  await sleep(120);
+  assert.equal(gate.state(), 'ran');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].signal.aborted, false);
+  assert.deepEqual(events.map((event) => event.kind), ['userscript-ran']);
+});
+
+// A stand-in for the Navigation API, which jsdom does not have.
+function withNavigation(win: any): { fire(): void; listeners(): number } {
+  const target = new win.EventTarget();
+  let count = 0;
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  target.addEventListener = (type: string, listener: EventListener) => {
+    if (type === 'currententrychange') count += 1;
+    add(type, listener);
+  };
+  target.removeEventListener = (type: string, listener: EventListener) => {
+    if (type === 'currententrychange') count -= 1;
+    remove(type, listener);
+  };
+  win.navigation = target;
+  return { fire: () => target.dispatchEvent(new win.Event('currententrychange')), listeners: () => count };
+}
+
+test('gate: where the Navigation API exists, a route change is noticed at once and with no change to the document', async () => {
+  const dom = await page('<main><h1>Promo</h1></main>', { url: `${ORIGIN}/promo-overlay.html` });
+  const win: any = dom.window;
+  const navigation = withNavigation(win);
+  const events: FixerEvent[] = [];
+  const signals: AbortSignal[] = [];
+  const gate = startUserScript(definition(), ({ signal }) => signals.push(signal), { window: win, report: (event) => events.push(event) });
+  assert.equal(navigation.listeners(), 1);
+  win.history.pushState({}, '', '/account/deposit');
+  navigation.fire();
+  assert.equal(gate.state(), 'left');
+  assert.equal(signals[0].aborted, true);
+  assert.deepEqual(events.map((event) => event.kind), ['userscript-ran', 'scope-left']);
+  assert.equal(navigation.listeners(), 0, 'and the gate stops listening once the script has left');
+
+  // Into scope, the same way.
+  const other = await page('<main></main>', { url: `${ORIGIN}/home` });
+  const otherNavigation = withNavigation(other.window);
+  let ran = 0;
+  const waiting = startUserScript(definition(), () => (ran += 1), { window: other.window, report: () => {} });
+  other.window.history.pushState({}, '', '/promo-overlay.html');
+  otherNavigation.fire();
+  assert.equal(waiting.state(), 'ran');
+  assert.equal(ran, 1);
+});
+
+// Counts what a gate installs on a window: listeners and mutation observers.
+function footprint(win: any): { listeners: string[]; observers(): number; connected(): number } {
+  const listeners: string[] = [];
+  for (const target of [win, win.document]) {
+    const add = target.addEventListener.bind(target);
+    target.addEventListener = (type: string, ...rest: unknown[]) => {
+      listeners.push(type);
+      add(type, ...rest);
+    };
+  }
+  let made = 0;
+  let live = 0;
+  const RealObserver = win.MutationObserver;
+  win.MutationObserver = class extends RealObserver {
+    constructor(callback: MutationCallback) {
+      super(callback);
+      made += 1;
+    }
+
+    observe(target: Node, options?: MutationObserverInit): void {
+      live += 1;
+      super.observe(target, options);
+    }
+
+    disconnect(): void {
+      live -= 1;
+      super.disconnect();
+    }
+  };
+  return { listeners, observers: () => made, connected: () => live };
+}
+
+// M9. A user-script bundle is injected on every port of its host.
+test('gate: on a document of another origin the gate installs nothing', async () => {
+  for (const url of [
+    'http://127.0.0.1:8888/promo-overlay.html',
+    'http://localhost:41731/promo-overlay.html',
+    'http://127.0.0.1.evil.example:41731/promo-overlay.html',
+    `${LIVE_ORIGIN}/promo-overlay.html`,
+  ]) {
+    const dom = await page('<main></main>', { url });
+    const seen = footprint(dom.window);
+    const events: FixerEvent[] = [];
+    let ran = 0;
+    const gate = startUserScript(definition(), () => (ran += 1), { window: dom.window, report: (event) => events.push(event) });
+    dom.window.document.body.setAttribute('class', 'x');
+    dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+    await sleep(120);
+    assert.equal(ran, 0, url);
+    assert.deepEqual(events, [], url);
+    assert.deepEqual(seen.listeners, [], `${url}: no listener`);
+    assert.equal(seen.observers(), 0, `${url}: no observer`);
+    assert.equal(gate.state(), 'waiting');
+    gate.stop();
+  }
+});
+
+test('gate: the observer is released when the script leaves, when it can never leave, and on stop', async () => {
+  // Page-scoped: watched while it runs, released when it has left.
+  const scoped = await page('<main></main>', { url: `${ORIGIN}/promo-overlay.html` });
+  const scopedSeen = footprint(scoped.window);
+  startUserScript(definition(), () => {}, { window: scoped.window, report: () => {} });
+  assert.equal(scopedSeen.connected(), 1);
+  scoped.window.history.pushState({}, '', '/elsewhere');
+  scoped.window.dispatchEvent(new scoped.window.PopStateEvent('popstate'));
+  assert.equal(scopedSeen.connected(), 0);
+
+  // Scoped to every path of its origin: nothing to watch for once it has run.
+  const whole = await page('<main></main>', { url: `${ORIGIN}/any/route` });
+  const wholeSeen = footprint(whole.window);
+  const everywhere = startUserScript(
+    definition({ scope: { origin: ORIGIN, pathname: '/*', frame: 'top' } }),
+    () => {},
+    { window: whole.window, report: () => {} },
+  );
+  assert.equal(everywhere.state(), 'ran');
+  assert.equal(wholeSeen.connected(), 0);
+
+  // Still waiting: watched until stopped.
+  const waiting = await page('<main></main>', { url: `${ORIGIN}/home` });
+  const waitingSeen = footprint(waiting.window);
+  const gate = startUserScript(definition(), () => {}, { window: waiting.window, report: () => {} });
+  assert.equal(waitingSeen.connected(), 1);
+  gate.stop();
+  assert.equal(waitingSeen.connected(), 0);
 });
 
 test('gate: a throwing script is contained', async () => {
@@ -531,41 +738,50 @@ test('site scripts: hex digits and host letters are case-insensitive, and https 
     pathname: '/slip',
     frame: 'top',
   });
-  assert.equal(site('whatslip.com%3a443.js').scope.origin, SITE, 'the default port is not part of the origin');
   assert.deepEqual(site('whatslip.com%2f.js').scope.pathname, '/', 'a lone slash is the root page only');
-  assert.equal(site('whatslip.com%2fa%20b%2fc.js').scope.pathname, '/a%20b/c', 'a space is matched as the parser encodes it');
+  // A path the address bar shows with a percent-escape is named with that
+  // escape, its "%" written as %25. The file name is never decoded twice.
+  assert.equal(site('whatslip.com%2fa%2520b%2fc.js').scope.pathname, '/a%20b/c');
+  assert.equal(site('whatslip.com%2fcaf%25C3%25A9.js').scope.pathname, '/caf%C3%A9');
 });
+
+const HOST_PERCENT = /the host may use "%" only as %3a/;
+const PATH_PERCENT = /the pathname may use "%" only as %2f, the slash, and %25/;
 
 const SITE_REJECTIONS: [string, string, RegExp][] = [
   ['a * in the host', '*.whatslip.com.js', /must not contain "\*"/],
   ['a * inside the host', 'whatslip.*.js', /must not contain "\*"/],
   ['a bare *', '*.js', /must not contain "\*"/],
-  ['an encoded * in the host', '%2a.whatslip.com.js', /must not contain "\*"/],
+  ['an encoded * in the host', '%2a.whatslip.com.js', HOST_PERCENT],
   ['an empty host', '.js', /host must not be empty/],
   ['an empty host before a port', '%3a8080.js', /host must not be empty/],
   ['an empty host before a path', '%2fevents.js', /host must not be empty/],
-  ['user-info', 'user%40whatslip.com.js', /user-info/],
-  ['user-info with a password', 'user%3apw%40whatslip.com.js', /user-info/],
+  ['user-info', 'user%40whatslip.com.js', HOST_PERCENT],
+  ['user-info with a password', 'user%3apw%40whatslip.com.js', HOST_PERCENT],
   ['a literal @', 'user@whatslip.com.js', /user-info/],
   ['a scheme', 'https%3a%2f%2fwhatslip.com.js', /must not include a scheme/],
   ['an http scheme', 'http%3A%2F%2F127.0.0.1%3A41731.js', /must not include a scheme/],
   ['a host with an underscore', 'what_slip.com.js', /plain ASCII letters, digits, dots, and hyphens/],
-  ['a host with a space', 'what%20slip.com.js', /plain ASCII letters, digits, dots, and hyphens/],
+  ['a host with a space', 'what%20slip.com.js', HOST_PERCENT],
   ['a non-ASCII host', 'bücher.example.js', /printable ASCII/],
-  ['an encoded non-ASCII host', 'b%C3%BCcher.example.js', /plain ASCII letters, digits, dots, and hyphens/],
-  ['a doubly encoded slash', 'whatslip.com%252fevents.js', /plain ASCII letters, digits, dots, and hyphens/],
-  ['an IPv6 host', '%5b%3a%3a1%5d%3a8080.js', /plain ASCII|host must not be empty/],
+  ['an encoded non-ASCII host', 'b%C3%BCcher.example.js', HOST_PERCENT],
+  ['a doubly encoded slash', 'whatslip.com%252fevents.js', HOST_PERCENT],
+  ['an IPv6 host', '%5b%3a%3a1%5d%3a8080.js', HOST_PERCENT],
+  ['a literal IPv6 host', '[::1]%3a8080.js', /plain ASCII|host must not be empty/],
   ['a path that does not start with a slash', '127.0.0.1%3a41731promo-overlay.html.js', /pathname must start with "\/"/],
   ['a path glued to an https port', 'whatslip.com%3a8443events.js', /pathname must start with "\/"/],
   ['a .. segment', 'whatslip.com%2fevents%2f..%2fadmin.js', /"\.\." segment/],
-  ['an encoded .. segment', 'whatslip.com%2fevents%2f%2e%2e%2fadmin.js', /"\.\." segment/],
+  ['an encoded .. segment', 'whatslip.com%2fevents%2f%2e%2e%2fadmin.js', PATH_PERCENT],
   ['a doubly encoded .. segment', 'whatslip.com%2f%252e%252e%2fadmin.js', /"\.\." segment/],
   ['a trailing .. segment', 'whatslip.com%2fevents%2f...js', /"\.\." segment/],
   ['a * that is not the last segment', 'whatslip.com%2f*%2fevents.js', /only as the final segment/],
   ['a * inside a segment', 'whatslip.com%2fevent*.js', /unsupported construct/],
-  ['a :name parameter', 'whatslip.com%2fevents%2f%3aid.js', /trailing "\*" is the only pattern character/],
-  ['a query string', 'whatslip.com%2fevents%3fid%3d1.js', /must not contain "\?"/],
-  ['a fragment', 'whatslip.com%2fevents%23top.js', /must not contain "\?", "#"/],
+  ['an encoded :name parameter', 'whatslip.com%2fevents%2f%3aid.js', PATH_PERCENT],
+  ['a :name parameter', 'whatslip.com%2fevents%2f:id.js', /trailing "\*" is the only pattern character/],
+  ['an encoded query string', 'whatslip.com%2fevents%3fid%3d1.js', PATH_PERCENT],
+  ['a query string', 'whatslip.com%2fevents?id=1.js', /must not contain "\?"/],
+  ['an encoded fragment', 'whatslip.com%2fevents%23top.js', PATH_PERCENT],
+  ['a fragment', 'whatslip.com%2fevents#top.js', /must not contain "\?", "#"/],
   ['a loopback host without a port', '127.0.0.1.js', /needs an explicit port/],
   ['localhost without a port', 'localhost%2fapp.js', /needs an explicit port/],
   ['an empty port', 'whatslip.com%3a.js', /port must be an integer/],
@@ -576,9 +792,22 @@ const SITE_REJECTIONS: [string, string, RegExp][] = [
   ['broken percent-encoding', 'whatslip.com%2fa%zz.js', /not valid percent-encoding/],
   ['a space in the file name', 'whatslip.com%2fa b.js', /printable ASCII/],
   ['a line break in the file name', 'whatslip.com%2fa\nb.js', /printable ASCII/],
-  ['an encoded line break in the path', 'whatslip.com%2fa%0ab.js', /control characters/],
+  ['an encoded line break in the path', 'whatslip.com%2fa%0ab.js', PATH_PERCENT],
   ['a "." segment', 'whatslip.com%2f.%2fadmin.js', /"\." segment/],
-  ['a backslash', 'whatslip.com%2fa%5cb.js', /backslash/],
+  ['an encoded backslash', 'whatslip.com%2fa%5cb.js', PATH_PERCENT],
+  ['a backslash', 'whatslip.com%2fa\\b.js', /backslash/],
+  // N4. Each of these built before, as one more spelling of a scope that
+  // already had one, or as a scope the name does not show.
+  ['an encoded letter in the host', '%77hatslip.com.js', HOST_PERCENT],
+  ['a host encoded whole', '%77%68%61%74%73%6c%69%70%2e%63%6f%6d.js', HOST_PERCENT],
+  ['an encoded dot in the host', 'whatslip%2ecom.js', HOST_PERCENT],
+  ['an encoded *', 'whatslip.com%2f%2a.js', /a "\*" is written as it is, never as %2a/],
+  ['an encoded * after a segment', 'whatslip.com%2fevents%2f%2A.js', /never as %2a/],
+  ['an encoded letter in the path', 'whatslip.com%2f%61dmin.js', PATH_PERCENT],
+  ['a trailing encoded space, which the address drops', 'whatslip.com%2fadmin%20.js', PATH_PERCENT],
+  ['an encoded space', 'whatslip.com%2fa%20b.js', PATH_PERCENT],
+  ['a path the address bar writes differently', 'whatslip.com%2fa"b.js', /not in the form the address bar reports, which is "\/a%22b"/],
+  ['the default https port spelled out', 'whatslip.com%3a443.js', /port 443 is the default for https; leave it out/],
   ['a file that is not .js', 'whatslip.com.mjs', /must end with "\.js"/],
   ['a name too long for an id', `${'a.'.repeat(70)}com.js`, /too long/],
 ];
@@ -677,6 +906,31 @@ test('site scripts: an id collision is rejected, naming the file', () => {
   assert.deepEqual(taken.errors, [
     'site script "whatslip.com.js": its id "site-whatslip.com" collides with a registry entry',
   ]);
+});
+
+// N4. Two file names for one page used to build as two scripts on it.
+test('site scripts: two files that derive the same origin and pathname are refused', () => {
+  const twice = collectUserScripts({
+    registry: null,
+    files: ['whatslip.com.js', 'whatslip.com%2f*.js', 'whatslip.com%2fslip.js'],
+    allowlist: SITE_ALLOWED,
+  });
+  assert.equal(twice.ok, false);
+  assert.deepEqual(twice.errors, [
+    'site script "whatslip.com.js": its scope https://whatslip.com/* is already the scope of site script "whatslip.com%2f*.js"',
+  ]);
+  assert.deepEqual(
+    twice.scripts.map((script) => script.file),
+    ['whatslip.com%2f*.js', 'whatslip.com%2fslip.js'],
+  );
+  // Different pages of one host are still different scripts.
+  const pages = collectUserScripts({
+    registry: null,
+    files: ['whatslip.com%2fslip.js', 'whatslip.com%2fslip%2f*.js', 'whatslip.com%3a8443%2fslip.js'],
+    allowlist: SITE_ALLOWED,
+  });
+  assert.deepEqual(pages.errors, []);
+  assert.equal(pages.scripts.length, 3);
 });
 
 test('site scripts: an unreadable registry stops the scan instead of guessing', () => {

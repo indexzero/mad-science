@@ -123,6 +123,18 @@ describe('rule file', () => {
         assert.equal(rule.targetHasNativeRole, true);
         assert.ok(!('role' in rule.patch), `${rule.id}: a native role is never overwritten`);
       }
+      // A state describes a control, so the core loader refuses one on an
+      // element left without a role, and one binding for several matches.
+      const states = STATE_ATTRIBUTES.filter((key) => key in rule.patch);
+      if ((states.length > 0 || 'aria-modal' in rule.patch) && !('role' in rule.patch)) {
+        assert.equal(rule.targetHasNativeRole, true, `${rule.id}: a state needs a role or a native role`);
+      }
+      if (states.length > 0) assert.equal(rule.expectedMatches, 1, `${rule.id}: one binding describes one control`);
+      if ('role' in rule.patch) {
+        const supported = { button: ['aria-expanded', 'aria-pressed'], link: ['aria-expanded'] }[rule.patch.role] ?? [];
+        for (const key of states) assert.ok(supported.includes(key), `${rule.id}: ${key} is not a state of role ${rule.patch.role}`);
+        assert.ok(!('aria-modal' in rule.patch) || rule.patch.role === 'dialog', `${rule.id}: aria-modal belongs to a dialog`);
+      }
 
       if ('expect' in rule) {
         for (const key of Object.keys(rule.expect)) assert.ok(EXPECT_KEYS.includes(key), `${rule.id}: expect key ${key}`);
@@ -333,6 +345,9 @@ describe('per-fixture requirements', () => {
   test('fixture 4 binds aria-invalid to the visible error, associates it, and makes it announce', () => {
     const field = byId('fixture-stake-error-field');
     assert.equal(field.selector, "[data-testid='stake']");
+    // The state is on a real text field, and the rule says so: the core
+    // checks the claim against the element before it writes anything.
+    assert.equal(field.targetHasNativeRole, true);
     assert.deepEqual(field.patch['aria-invalid'], { bind: { selector: '#stake-error', when: 'visible' } });
     assert.equal(field.patch['aria-describedby'], 'stake-error');
     const message = byId('fixture-stake-error-message');
@@ -361,6 +376,7 @@ describe('per-fixture requirements', () => {
   test('fixture 7 binds aria-expanded to the visible panel and sets aria-controls', () => {
     const rule = byId('fixture-market-disclosure');
     assert.equal(rule.selector, "[data-testid='market-toggle']");
+    assert.equal(rule.targetHasNativeRole, true, 'the state is on a real button, and the rule says so');
     assert.deepEqual(rule.patch, {
       'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } },
       'aria-controls': 'market-panel'

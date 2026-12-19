@@ -8,8 +8,11 @@
 // Everything the extension may touch comes from the bootstrap file: the
 // allowlist decides the host permissions, the bundle is the rule data, and the
 // hashes pin the core and user-script bytes. The hash a user script reports
-// in its events is read from the packaged bytes themselves, and checked
-// against <core-dist>/build.json when the core build left that record.
+// in its events is the `eventHash` the bootstrap file pins for it. It is not
+// taken on trust: it must be the digest the packaged bytes carry of
+// themselves, and must equal <core-dist>/build.json when the core build left
+// that record. A bootstrap file written before the key existed has none, and
+// the value is then read from the packaged bytes and that record alone.
 // Nothing is fetched, nothing is generated from the clock, and two runs over
 // the same inputs write the same bytes.
 
@@ -145,10 +148,11 @@ export function canonicalJson(value) {
   return text;
 }
 
-function requireKeys(value, keys, where) {
+// `optional` names keys that may be present but need not be.
+function requireKeys(value, keys, where, optional = []) {
   if (!isRecord(value)) fail(`${where} must be an object`);
   for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) fail(`${where} has unknown key "${key}"`);
+    if (!keys.includes(key) && !optional.includes(key)) fail(`${where} has unknown key "${key}"`);
   }
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) fail(`${where} is missing "${key}"`);
@@ -243,13 +247,16 @@ export function validateBootstrap(data) {
   const ids = new Set();
   data.userscripts.forEach((script, index) => {
     const where = `bootstrap.userscripts[${index}]`;
-    requireKeys(script, ['id', 'hash', 'runAt', 'scope'], where);
+    // `eventHash` joined the shared format after the other four keys. It is
+    // the digest the script reports in its events; `hash` pins its file.
+    requireKeys(script, ['id', 'hash', 'runAt', 'scope'], where, ['eventHash']);
     if (typeof script.id !== 'string' || !SCRIPT_ID.test(script.id)) {
       fail(`${where}.id must be one plain file-name segment of lowercase letters, digits, ".", "-", and "_"`);
     }
     if (ids.has(script.id)) fail(`${where}.id repeats "${script.id}"`);
     ids.add(script.id);
     requireHash(script.hash, `${where}.hash`);
+    if (Object.hasOwn(script, 'eventHash')) requireHash(script.eventHash, `${where}.eventHash`);
     if (!RUN_AT.includes(script.runAt)) fail(`${where}.runAt must be one of ${RUN_AT.join(', ')}`);
     requireKeys(script.scope, ['origin', 'pathname', 'frame'], `${where}.scope`);
     parseExactOrigin(script.scope.origin);
@@ -423,14 +430,17 @@ export function ownDigest(bytes) {
 // carry, so that the hash this build shows and the hash an event reports are
 // tied to the same packaged bytes.
 //
-// The core build records that hash in build.json beside the bundles. When the
-// record is there it is not taken on trust: it must list every packaged
-// script, and each value must be the digest the packaged file carries of
-// itself. Only for a file that carries no digest may the record give the
-// SHA-256 of the file instead. When there is no record at all, the digest the
-// file carries is used as it stands, and a file that carries none has no
-// known event hash (null): the build still packages it, the worker accepts no
-// hash for it, and the popup says the hash is not known.
+// The bootstrap file pins that hash as `eventHash`, and the core build
+// records it in build.json beside the bundles. Neither is taken on trust.
+// The bootstrap's value must be the digest the packaged file carries of
+// itself, or, for a file that carries none, the SHA-256 of the file. When the
+// record is there it must list every packaged script, each of its values
+// must pass the same test, and it must say what the bootstrap file says: two
+// sources, one value. When there is no record and the bootstrap file pins
+// nothing, the digest the file carries is used as it stands, and a file that
+// carries none has no known event hash (null): the build still packages it,
+// the worker accepts no hash for it, and the popup says the hash is not
+// known.
 async function readEventHashes(coreDist, userscripts, files) {
   const hashes = new Map();
   if (userscripts.length === 0) return hashes;
@@ -453,8 +463,21 @@ async function readEventHashes(coreDist, userscripts, files) {
   for (const script of userscripts) {
     const relative = `userscripts/${script.id}.iife.js`;
     const carried = ownDigest(files.get(relative));
+    const pinned = Object.hasOwn(script, 'eventHash') ? script.eventHash : null;
+    if (pinned !== null && carried !== null && pinned !== carried) {
+      fail(
+        `the bootstrap file pins ${pinned} as the hash user script "${script.id}" reports in its events, ` +
+          `but ${relative} carries the digest ${carried}; reassemble the bootstrap file`,
+      );
+    }
+    if (pinned !== null && carried === null && pinned !== script.hash) {
+      fail(
+        `the bootstrap file pins ${pinned} as the hash user script "${script.id}" reports in its events, ` +
+          `but ${relative} carries no digest of its own and that is not its SHA-256 either; reassemble the bootstrap file`,
+      );
+    }
     if (recorded === null) {
-      hashes.set(script.id, carried);
+      hashes.set(script.id, pinned ?? carried);
       continue;
     }
     if (!recorded.has(script.id)) {
@@ -474,6 +497,12 @@ async function readEventHashes(coreDist, userscripts, files) {
       fail(
         `${recordFile} records ${eventHash} as the hash user script "${script.id}" reports in its events, ` +
           `but ${relative} carries no digest of its own and that is not its SHA-256 either; rebuild core/`,
+      );
+    }
+    if (pinned !== null && pinned !== eventHash) {
+      fail(
+        `the bootstrap file pins ${pinned} as the hash user script "${script.id}" reports in its events, ` +
+          `but ${recordFile} records ${eventHash}; reassemble the bootstrap file`,
       );
     }
     hashes.set(script.id, eventHash);

@@ -212,14 +212,17 @@ export function sanitizeEvent(input: unknown, known?: Vocabulary): FixerEvent | 
   }
 }
 
-// Builds one event stamped with the current document's origin and pathname.
+// Builds one event. `origin` is the document's own origin. `path` is a value
+// the caller took from a declaration (a rule's or a script's scope; see
+// documentPath and scopePath in scope.ts), never the text of the address bar.
 export function makeEvent(
   kind: EventKind,
-  location: { readonly origin: string; readonly pathname: string },
+  origin: string,
+  path: string,
   t: number,
   fields: EventFields = {},
 ): FixerEvent {
-  return { v: 1, kind, t, origin: String(location.origin), path: String(location.pathname), ...fields };
+  return { v: 1, kind, t, origin: String(origin), path: String(path), ...fields };
 }
 
 // The extra fields of the single `ready` event.

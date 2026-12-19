@@ -16,7 +16,15 @@ type Running = { core: Core; clock: FakeClock; log: Recorder; settle(): Promise<
 function run(win: unknown, rules: Rule[], options: Record<string, unknown> = {}): Running {
   const clock = new FakeClock();
   const log = recorder();
-  const core = startCore({ window: win, host: log.host(rules), adapter: 'wkwebview', build: BUILD, clock, ...options });
+  const core = startCore({
+    window: win,
+    host: log.host(rules),
+    adapter: 'wkwebview',
+    build: BUILD,
+    allowlist: ALLOWED,
+    clock,
+    ...options,
+  });
   return {
     core,
     clock,
@@ -123,7 +131,7 @@ test('core: drift after apply reverts every attribute and listener, and reports'
   first.addEventListener('click', () => {
     clicks += 1;
   });
-  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const { log, clock, settle } = run(dom.window, compile(oddsRule()));
   assert.equal(first.getAttribute('role'), 'button');
 
   // The fixture-9 case: a second element matching the selector arrives late.
@@ -140,7 +148,8 @@ test('core: drift after apply reverts every attribute and listener, and reports'
   assert.equal(log.events[3].matchCount, 2);
 
   first.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  assert.equal(clicks, 0, 'the keyboard listener is gone');
+  clock.advance(0);
+  assert.equal(clicks, 0, 'the control no longer answers the keyboard');
 
   // When the count comes back, the rule applies again.
   late.remove();
@@ -148,6 +157,7 @@ test('core: drift after apply reverts every attribute and listener, and reports'
   assert.equal(first.getAttribute('role'), 'button');
   assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied']);
   first.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  clock.advance(0);
   assert.equal(clicks, 1);
 
   // And taking it all back leaves the original markup.
@@ -189,7 +199,7 @@ const AUTHOR_CASES: [string, string, Record<string, unknown>][] = [
   [
     'an existing state attribute',
     '<button data-testid="odds-home" aria-expanded="false">More</button><div id="panel"></div>',
-    { patch: { 'aria-expanded': { bind: { selector: '#panel', when: 'visible' } } } },
+    { patch: { 'aria-expanded': { bind: { selector: '#panel', when: 'visible' } } }, targetHasNativeRole: true },
   ],
   [
     'an existing aria-describedby',
@@ -343,6 +353,7 @@ test('core: a visible binding follows the bound element', async () => {
   const rule = oddsRule({
     id: 'fixture-market-disclosure',
     selector: "[data-testid='market-toggle']",
+    targetHasNativeRole: true,
     patch: { 'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } }, 'aria-controls': 'market-panel' },
   });
   const { log, settle } = run(dom.window, compile(rule));
@@ -362,8 +373,6 @@ test('core: a visible binding follows the bound element', async () => {
     [() => wrap.removeAttribute('class'), 'true', 'ancestor restored'],
     [() => wrap.setAttribute('hidden', ''), 'false', 'an ancestor is hidden'],
     [() => wrap.removeAttribute('hidden'), 'true', 'ancestor shown'],
-    [() => panel.remove(), 'false', 'the bound element is gone'],
-    [() => wrap.append(panel), 'true', 'the bound element is back'],
   ];
   for (const [change, expected, label] of steps) {
     change();
@@ -387,13 +396,13 @@ test('core: has-class and present bindings follow the bound element', async () =
       'aria-label': 'Singles',
       tabindex: '0',
       'aria-pressed': { bind: { selector: "[data-testid='tab-singles']", when: 'has-class', class: 'is-active' } },
-      'aria-invalid': { bind: { selector: '#slot > .error', when: 'present' } },
+      'aria-expanded': { bind: { selector: '#slot > .error', when: 'present' } },
     },
   });
   const { settle } = run(dom.window, compile(rule));
   const tab = target(doc, '[data-testid="tab-singles"]');
   assert.equal(tab.getAttribute('aria-pressed'), 'true');
-  assert.equal(tab.getAttribute('aria-invalid'), 'false');
+  assert.equal(tab.getAttribute('aria-expanded'), 'false');
 
   tab.setAttribute('class', 'tab');
   await settle();
@@ -409,10 +418,10 @@ test('core: has-class and present bindings follow the bound element', async () =
   error.setAttribute('class', 'error');
   (doc.getElementById('slot') as Element).append(error);
   await settle();
-  assert.equal(tab.getAttribute('aria-invalid'), 'true');
+  assert.equal(tab.getAttribute('aria-expanded'), 'true');
   error.remove();
   await settle();
-  assert.equal(tab.getAttribute('aria-invalid'), 'false');
+  assert.equal(tab.getAttribute('aria-expanded'), 'false');
 });
 
 test('core: a node added later is patched', async () => {
@@ -447,9 +456,9 @@ test('core: a replaced node is patched and the old node is restored', async () =
 });
 
 test('core: a node that stops matching is restored while another takes its place', async () => {
-  const dom = await page('<div class="tab active" id="a">A</div><div class="tab" id="b">B</div>');
+  const dom = await page('<div class="tab active" id="a">Slip</div><div class="tab" id="b">Slip</div>');
   const doc = dom.window.document;
-  const rule = oddsRule({ selector: '.tab.active', patch: { role: 'button', 'aria-label': 'Current', tabindex: '0' } });
+  const rule = oddsRule({ selector: '.tab.active', patch: { role: 'button', 'aria-label': 'Current slip', tabindex: '0' } });
   const { settle } = run(dom.window, compile(rule));
   const a = target(doc, '#a');
   const b = target(doc, '#b');
@@ -458,7 +467,7 @@ test('core: a node that stops matching is restored while another takes its place
   b.setAttribute('class', 'tab active');
   await settle();
   assert.deepEqual(attributes(a), { class: 'tab', id: 'a' });
-  assert.equal(b.getAttribute('aria-label'), 'Current');
+  assert.equal(b.getAttribute('aria-label'), 'Current slip');
 });
 
 test('core: a mutation storm stays within budget and terminates', async () => {
@@ -588,7 +597,10 @@ test('core: a selector the engine rejects is skipped with reason schema', async 
 test('core: a binding selector the engine rejects is skipped with reason schema', async () => {
   const dom = await page('<button data-testid="odds-home">More</button>');
   const before = dom.window.document.documentElement.outerHTML;
-  const rule = oddsRule({ patch: { 'aria-expanded': { bind: { selector: '#panel[', when: 'visible' } } } });
+  const rule = oddsRule({
+    targetHasNativeRole: true,
+    patch: { 'aria-expanded': { bind: { selector: '#panel[', when: 'visible' } } },
+  });
   const { log } = run(dom.window, compile(rule));
   assert.deepEqual(log.kinds(), ['ready', 'skipped']);
   assert.equal(log.events[1].reason, 'schema');
@@ -631,6 +643,7 @@ test('core: two rules may patch different attributes of one node', async () => {
   const dom = await page('<div data-testid="odds-home">2.10</div><div id="panel" hidden></div>');
   const second = oddsRule({
     id: 'state',
+    targetHasNativeRole: true,
     patch: { 'aria-expanded': { bind: { selector: '#panel', when: 'visible' } } },
   });
   const { log } = run(dom.window, compile(oddsRule(), second));
@@ -691,7 +704,7 @@ test('core: leaving scope through history reverts, and coming back re-applies', 
   assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted']);
   assert.deepEqual(
     { reason: log.events[2].reason, path: log.events[2].path, attrs: log.events[2].attrs },
-    { reason: 'out-of-scope', path: '/other.html', attrs: ['role', 'aria-label', 'tabindex'] },
+    { reason: 'out-of-scope', path: '/odds-cell.html', attrs: ['role', 'aria-label', 'tabindex'] },
   );
 
   dom.window.history.pushState({}, '', '/odds-cell.html#slip');
@@ -796,4 +809,591 @@ test('core: a host whose report throws does not stop the core', async () => {
   });
   assert.equal(target(dom.window.document).getAttribute('role'), 'button');
   core.stop();
+});
+
+// --- D-007 findings -----------------------------------------------------------
+
+function press(win: any, element: Element, clock: FakeClock): void {
+  element.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  clock.advance(0);
+}
+
+// M1. A copy of a patched node carries the patch and none of the behaviour.
+// The core used to find no record for it, see a role, and report
+// `skipped`/`author-semantics`: a focusable button deaf to the keyboard, under
+// a reason that says the site fixed itself.
+test('core: a patched node the page parses again is taken over, not called the author’s', async () => {
+  const dom = await page(`<div id="wrap">${CELL}</div>`);
+  const doc = dom.window.document;
+  const before = doc.documentElement.outerHTML;
+  const { log, clock, settle } = run(dom.window, compile(oddsRule()));
+  const wrap = target(doc, '#wrap');
+  // The page renders the same markup again from a string.
+  // eslint-disable-next-line no-self-assign
+  wrap.innerHTML = wrap.innerHTML;
+  await settle();
+  const again = target(doc);
+  assert.deepEqual(attributes(again), { 'data-testid': 'odds-home', ...PATCHED });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'applied']);
+  assert.deepEqual(log.events[2].attrs, ['role', 'aria-label', 'tabindex']);
+  assert.ok(!log.events.some((event) => event.reason === 'author-semantics'));
+
+  let clicks = 0;
+  again.addEventListener('click', () => {
+    clicks += 1;
+  });
+  press(dom.window, again, clock);
+  assert.equal(clicks, 1, 'the copy answers the keyboard');
+
+  // It is the core's now, so a revert takes every attribute off it again.
+  const extra = doc.createElement('div');
+  extra.setAttribute('data-testid', 'odds-home');
+  wrap.append(extra);
+  await settle();
+  extra.remove();
+  assert.equal(doc.documentElement.outerHTML, before);
+});
+
+test('core: a clone left beside the original is stripped, and adopted once it is the only match', async () => {
+  const dom = await page(`<div id="wrap">${CELL}</div><div id="other"></div>`);
+  const doc = dom.window.document;
+  const { log, clock, settle } = run(dom.window, compile(oddsRule()));
+  const original = target(doc);
+  const copy = original.cloneNode(true) as Element;
+  target(doc, '#other').append(copy);
+  await settle();
+  // Two matches: the rule cannot hold, and neither node keeps a button role
+  // that nothing answers for.
+  assert.deepEqual(attributes(original), { 'data-testid': 'odds-home' });
+  assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home' });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
+  assert.deepEqual(log.events[2].attrs, ['role', 'aria-label', 'tabindex']);
+
+  original.remove();
+  await settle();
+  assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home', ...PATCHED });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied']);
+  let clicks = 0;
+  copy.addEventListener('click', () => {
+    clicks += 1;
+  });
+  press(dom.window, copy, clock);
+  assert.equal(clicks, 1);
+});
+
+test('core: a clone that is the only match is adopted, with a bound state as it stood when copied', async () => {
+  const dom = await page('<div id="wrap"><div data-testid="tab" class="is-active">Singles</div></div>');
+  const doc = dom.window.document;
+  const rule = oddsRule({
+    selector: "[data-testid='tab']",
+    patch: {
+      role: 'button',
+      'aria-label': 'Singles',
+      tabindex: '0',
+      keyboardActivation: true,
+      'aria-pressed': { bind: { selector: "[data-testid='tab']", when: 'has-class', class: 'is-active' } },
+    },
+  });
+  const { log, settle } = run(dom.window, compile(rule));
+  const first = target(doc, '[data-testid="tab"]');
+  assert.equal(first.getAttribute('aria-pressed'), 'true');
+  const copy = first.cloneNode(true) as Element;
+  copy.setAttribute('class', '');
+  first.replaceWith(copy);
+  await settle();
+  assert.equal(copy.getAttribute('aria-pressed'), 'false', 'the state is computed again, not kept from the copy');
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'applied']);
+  assert.deepEqual(log.events[2].attrs, ['role', 'aria-label', 'aria-pressed', 'tabindex']);
+});
+
+test('core: the same attributes on a page the rule never touched are still the author’s', async () => {
+  // Nothing was ever applied here, so this cannot be a copy of the core's work.
+  const dom = await page('<div data-testid="odds-home" role="button" aria-label="Home win, 2.10" tabindex="0">2.10</div>');
+  const before = dom.window.document.documentElement.outerHTML;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  await settle();
+  assert.deepEqual(log.kinds(), ['ready', 'skipped']);
+  assert.equal(log.events[1].reason, 'author-semantics');
+  assert.equal(dom.window.document.documentElement.outerHTML, before);
+});
+
+test('core: a copy the page then changed is not taken over', async () => {
+  const dom = await page(`<div id="wrap">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const copy = target(doc).cloneNode(true) as Element;
+  copy.setAttribute('aria-label', 'Home win');
+  target(doc).replaceWith(copy);
+  await settle();
+  assert.equal(copy.getAttribute('aria-label'), 'Home win', 'a value that is not the rule’s is left alone');
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'skipped']);
+  assert.equal(log.events[2].reason, 'author-semantics');
+});
+
+// M2. Nothing checked that the element was still the control that was
+// reviewed. The observer did not see text change, and apply compared
+// attributes only, so a literal name outlived the text it described.
+test('core: a literal name that no longer contains the visible text is taken back as drift', async () => {
+  const dom = await page(`<span>Home win</span>${CELL}`);
+  const doc = dom.window.document;
+  const { core, log, settle } = run(dom.window, compile(oddsRule()));
+  const cell = target(doc);
+  assert.equal(cell.getAttribute('aria-label'), 'Home win, 2.10');
+  const evaluations = core.stats().evaluations;
+
+  // The price changes in place: character data, no node added or removed.
+  (cell.firstChild as Text).data = '1.45';
+  await settle();
+  assert.ok(core.stats().evaluations > evaluations, 'a change of text is observed');
+  assert.deepEqual(attributes(cell), { 'data-testid': 'odds-home' }, 'the stale name is gone, with the rest of the patch');
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
+  assert.deepEqual(
+    { reason: log.events[2].reason, attrs: log.events[2].attrs },
+    { reason: 'schema', attrs: ['role', 'aria-label', 'tabindex'] },
+  );
+  assert.deepEqual(
+    { reason: log.events[3].reason, attrs: log.events[3].attrs, matchCount: log.events[3].matchCount },
+    { reason: 'schema', attrs: ['aria-label'], matchCount: 1 },
+  );
+  assert.equal(JSON.stringify(log.events).includes('1.45'), false, 'the text itself is never reported');
+
+  // Still wrong: said once, not on every pass.
+  cell.textContent = '9.99';
+  await settle();
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
+
+  // The text the name was reviewed against comes back, and so does the rule.
+  cell.textContent = '2.10';
+  await settle();
+  assert.equal(cell.getAttribute('aria-label'), 'Home win, 2.10');
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied']);
+});
+
+test('core: a name is checked against the text when the rule is first applied, too', async () => {
+  // A control that reads "Deposit" and carries the hook of the price cell.
+  const dom = await page('<div data-testid="odds-home">Deposit</div>');
+  const before = dom.window.document.documentElement.outerHTML;
+  const { log } = run(dom.window, compile(oddsRule()));
+  assert.deepEqual(log.kinds(), ['ready', 'drift']);
+  assert.deepEqual([log.events[1].reason, log.events[1].attrs], ['schema', ['aria-label']]);
+  assert.equal(dom.window.document.documentElement.outerHTML, before);
+});
+
+test('core: a re-rendered node is named again only if its text still fits the name', async () => {
+  const dom = await page(`<div id="slot">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const fresh = doc.createElement('div');
+  fresh.setAttribute('data-testid', 'odds-home');
+  fresh.textContent = '2.29';
+  target(doc, '#slot').replaceChildren(fresh);
+  await settle();
+  assert.deepEqual(attributes(fresh), { 'data-testid': 'odds-home' });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'drift']);
+});
+
+const NAME_CASES: [string, string, Record<string, unknown>, boolean][] = [
+  ['an icon with no text', '<div data-testid="odds-home"><svg aria-hidden="true"><path d="M0 0"></path></svg></div>', {}, true],
+  ['an empty control', '<div data-testid="odds-home"></div>', {}, true],
+  ['text in another case and spacing', '<div data-testid="odds-home"> HOME   WIN </div>', {}, true],
+  ['text split across inline elements', '<div data-testid="odds-home"><b>Home win,</b><i>2.10</i></div>', {}, true],
+  ['text hidden from assistive technology', '<div data-testid="odds-home">2.10<span aria-hidden="true">▲</span></div>', {}, true],
+  ['text in a hidden child', '<div data-testid="odds-home">2.10<span hidden>was 1.90</span></div>', {}, true],
+  ['text the stylesheet hides', '<div data-testid="odds-home">2.10<span class="gone">was 1.90</span></div>', {}, true],
+  ['an SVG title, which is not shown', '<div data-testid="odds-home">2.10<svg><title>Trending up</title></svg></div>', {}, true],
+  ['more text than the name holds', '<div data-testid="odds-home">2.10 Boosted</div>', {}, false],
+  ['other text of the same length', '<div data-testid="odds-home">3.40</div>', {}, false],
+  [
+    'a native button named by a rule, with its text in the name',
+    '<button data-testid="odds-home"><svg aria-hidden="true"></svg></button>',
+    { patch: { 'aria-label': 'Remove Home win' }, targetHasNativeRole: true },
+    true,
+  ],
+  [
+    'a region, which is not named by repeating what is inside it',
+    '<div data-testid="odds-home"><h2>Play slip</h2><p>Home win at 2.10</p></div>',
+    { patch: { role: 'region', 'aria-label': 'Bet slip' } },
+    true,
+  ],
+  [
+    'a dialog',
+    '<div data-testid="odds-home"><p>Every winning pick pays double.</p></div>',
+    { patch: { role: 'dialog', 'aria-label': 'Weekend offer' } },
+    true,
+  ],
+  [
+    'a text field, whose content is a value and not a label',
+    '<textarea data-testid="odds-home">typed text</textarea>',
+    { patch: { 'aria-label': 'Note' }, targetHasNativeRole: true },
+    true,
+  ],
+  [
+    'a link repaired by a rule',
+    '<div data-testid="odds-home">Rules</div>',
+    { patch: { role: 'link', 'aria-label': 'Terms', tabindex: '0' } },
+    false,
+  ],
+];
+
+for (const [label, markup, overrides, fits] of NAME_CASES) {
+  test(`core: label in name: ${label} ${fits ? 'passes' : 'is drift'}`, async () => {
+    const dom = await page(markup, { head: '<style>.gone { display: none }</style>' });
+    const { log } = run(dom.window, compile(oddsRule(overrides)));
+    assert.deepEqual(log.kinds(), ['ready', fits ? 'applied' : 'drift']);
+  });
+}
+
+// M3. Only a native interactive role stopped a role patch, so a heading, a
+// list, a landmark, a table, and a dialog were all silently given a new role,
+// and a name from alt, title, legend, caption, or figcaption was written over.
+const NATIVE_ROLE_CASES: [string, string, Record<string, unknown>][] = [
+  ['a heading made a button', '<h2 data-testid="odds-home">Match winner</h2>', { patch: { role: 'button', tabindex: '0', keyboardActivation: true } }],
+  ['a list made a group', '<ul data-testid="odds-home"><li>a</li></ul>', { patch: { role: 'group' } }],
+  ['a list item made a button', '<ul><li data-testid="odds-home">2.10</li></ul>', {}],
+  ['a navigation landmark made a list', '<nav data-testid="odds-home"><a href="/x">x</a></nav>', { patch: { role: 'list' } }],
+  ['a table made a list', '<table data-testid="odds-home"><tbody><tr><td>1</td></tr></tbody></table>', { patch: { role: 'list' } }],
+  ['a table cell made a button', '<table><tbody><tr><td data-testid="odds-home">2.10</td></tr></tbody></table>', {}],
+  ['a dialog made an alert', '<dialog data-testid="odds-home" open>hi</dialog>', { patch: { role: 'alert' } }],
+  ['the main landmark made a region', '<main data-testid="odds-home">x</main>', { patch: { role: 'region', 'aria-label': 'x' } }],
+  ['a banner made a region', '<header data-testid="odds-home">x</header>', { patch: { role: 'region', 'aria-label': 'x' } }],
+  ['a named section made a group', '<section data-testid="odds-home" aria-labelledby="t"><h2 id="t">Slip</h2></section>', { patch: { role: 'group' } }],
+  ['an image made a button', '<img data-testid="odds-home" src="data:,">', { patch: { role: 'button', tabindex: '0', keyboardActivation: true } }],
+  ['a figure made a group', '<figure data-testid="odds-home"></figure>', { patch: { role: 'group' } }],
+  ['a fieldset given a role and a name', '<fieldset data-testid="odds-home"><legend>Stake</legend></fieldset>', { patch: { role: 'group', 'aria-label': 'Payment' } }],
+  ['a name over an image alternative', '<img data-testid="odds-home" alt="Close promotion" src="data:,">', { patch: { 'aria-label': 'Dismiss' }, targetHasNativeRole: true }],
+  ['a name over a title on a button', '<button data-testid="odds-home" title="Remove selection"><svg aria-hidden="true"></svg></button>', { patch: { 'aria-label': 'Close offer' }, targetHasNativeRole: true }],
+  ['a name over a title on a field', '<input data-testid="odds-home" type="text" title="Stake in dollars">', { patch: { 'aria-label': 'Promo code' }, targetHasNativeRole: true }],
+  ['a name over a legend', '<fieldset data-testid="odds-home"><legend>Stake</legend></fieldset>', { patch: { 'aria-label': 'Payment' }, targetHasNativeRole: true }],
+  ['a name over a caption', '<table data-testid="odds-home"><caption>Odds</caption><tbody><tr><td>1</td></tr></tbody></table>', { patch: { 'aria-label': 'Prices' }, targetHasNativeRole: true }],
+  ['a name over a figcaption', '<figure data-testid="odds-home"><figcaption>Form guide</figcaption></figure>', { patch: { 'aria-label': 'Chart' }, targetHasNativeRole: true }],
+  ['a name over an SVG title', '<svg data-testid="odds-home" role="img"><title>Trending up</title></svg>', { patch: { 'aria-label': 'Chart' }, targetHasNativeRole: true }],
+  ['a name over the alternative of an image button', '<input data-testid="odds-home" type="image" alt="Search" src="data:,">', { patch: { 'aria-label': 'Go' }, targetHasNativeRole: true }],
+];
+
+for (const [label, markup, overrides] of NATIVE_ROLE_CASES) {
+  test(`core: native semantics are not written over: ${label}`, async () => {
+    const dom = await page(markup);
+    const before = dom.window.document.documentElement.outerHTML;
+    const { log } = run(dom.window, compile(oddsRule(overrides)));
+    assert.deepEqual(log.kinds(), ['ready', 'skipped']);
+    assert.equal(log.events[1].reason, 'author-semantics');
+    assert.equal(dom.window.document.documentElement.outerHTML, before, 'nothing is applied');
+  });
+}
+
+const GENERIC_CASES: [string, string, Record<string, unknown>][] = [
+  ['a paragraph made an alert', '<p data-testid="odds-home">Enter a whole number</p>', { patch: { role: 'alert' } }],
+  ['a span made a button', '<span data-testid="odds-home">2.10</span>', {}],
+  ['an unnamed section made a region', '<section data-testid="odds-home"><p>x</p></section>', { patch: { role: 'region', 'aria-label': 'Play slip' } }],
+  ['a header inside an article made a group', '<article><header data-testid="odds-home">x</header></article>', { patch: { role: 'group' } }],
+  ['a decorative image made a button', '<img data-testid="odds-home" alt="" src="data:,">', {}],
+  ['an empty title, which names nothing', '<button data-testid="odds-home" title=" "><svg aria-hidden="true"></svg></button>', { patch: { 'aria-label': 'Remove Home win' }, targetHasNativeRole: true }],
+  ['an empty legend', '<fieldset data-testid="odds-home"><legend> </legend></fieldset>', { patch: { 'aria-label': 'Stake' }, targetHasNativeRole: true }],
+];
+
+for (const [label, markup, overrides] of GENERIC_CASES) {
+  test(`core: a gap in native semantics is still filled: ${label}`, async () => {
+    const dom = await page(markup);
+    const { log } = run(dom.window, compile(oddsRule(overrides)));
+    assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  });
+}
+
+test('core: a reviewed override may still replace a native role', async () => {
+  const dom = await page('<ul><li data-testid="odds-home">2.10</li></ul>');
+  const rule = oddsRule({ override: true, overrideReviewed: 'The list is presentational; review R-9.' });
+  const { log } = run(dom.window, compile(rule));
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  assert.equal(target(dom.window.document).getAttribute('role'), 'button');
+});
+
+// M4. `targetHasNativeRole` was a claim nobody checked.
+test('core: targetHasNativeRole is held against every match, and the rule is skipped when it is false', async () => {
+  const cases: [string, string, Record<string, unknown>][] = [
+    ['a name on a div', '<div data-testid="odds-home">2.10</div>', { patch: { 'aria-label': 'Place bet 2.10' } }],
+    ['a name by reference on a span', '<span data-testid="odds-home">x</span><h2 id="t">T</h2>', { patch: { 'aria-labelledby': 't' } }],
+    ['a state on a div', '<div data-testid="odds-home">More</div><div id="p"></div>', { patch: { 'aria-expanded': { bind: { selector: '#p', when: 'visible' } } } }],
+    ['a name on a paragraph', '<p data-testid="odds-home">2.10</p>', { patch: { 'aria-label': 'Home win, 2.10' } }],
+  ];
+  for (const [label, markup, overrides] of cases) {
+    const dom = await page(markup);
+    const before = dom.window.document.documentElement.outerHTML;
+    const { log } = run(dom.window, compile(oddsRule({ ...overrides, targetHasNativeRole: true })));
+    assert.deepEqual(log.kinds(), ['ready', 'skipped'], label);
+    assert.deepEqual([log.events[1].reason, log.events[1].matchCount], ['schema', 1], label);
+    assert.equal(dom.window.document.documentElement.outerHTML, before, label);
+  }
+});
+
+test('core: a native or explicit role satisfies targetHasNativeRole', async () => {
+  for (const markup of [
+    '<button data-testid="odds-home"><svg aria-hidden="true"></svg></button>',
+    '<div data-testid="odds-home" role="button"><svg aria-hidden="true"></svg></div>',
+    '<input data-testid="odds-home" type="text">',
+    '<h2 data-testid="odds-home"></h2>',
+  ]) {
+    const dom = await page(markup);
+    const rule = oddsRule({ patch: { 'aria-label': 'Remove Home win' }, targetHasNativeRole: true });
+    const { log } = run(dom.window, compile(rule));
+    assert.deepEqual(log.kinds(), ['ready', 'applied'], markup);
+  }
+});
+
+test('core: when the site turns the button a rule names into a div, the name is taken back', async () => {
+  const dom = await page('<div id="slot"><button data-testid="odds-home"><svg aria-hidden="true"></svg></button></div>');
+  const doc = dom.window.document;
+  const rule = oddsRule({ patch: { 'aria-label': 'Remove Home win' }, targetHasNativeRole: true });
+  const { log, settle } = run(dom.window, compile(rule));
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  const plain = doc.createElement('div');
+  plain.setAttribute('data-testid', 'odds-home');
+  target(doc, '#slot').replaceChildren(plain);
+  await settle();
+  assert.deepEqual(attributes(plain), { 'data-testid': 'odds-home' });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'skipped']);
+  assert.equal(log.events[2].reason, 'schema');
+  // It is not given up for good: the button comes back, and so does its name.
+  const button = doc.createElement('button');
+  button.setAttribute('data-testid', 'odds-home');
+  target(doc, '#slot').replaceChildren(button);
+  await settle();
+  assert.equal(button.getAttribute('aria-label'), 'Remove Home win');
+});
+
+// M5, at apply time. The loader holds a patch role to the role-to-state
+// table; with no patch role the element's own role is held to it here.
+test('core: a state the element’s own role does not support is not written', async () => {
+  const bound = { bind: { selector: '#p', when: 'visible' } };
+  const refused: [string, string, string][] = [
+    ['aria-pressed on a text field', '<input data-testid="odds-home" type="text">', 'aria-pressed'],
+    ['aria-selected on a button', '<button data-testid="odds-home">A</button>', 'aria-selected'],
+    ['aria-invalid on a button', '<button data-testid="odds-home">A</button>', 'aria-invalid'],
+    ['aria-expanded on a heading', '<h2 data-testid="odds-home">A</h2>', 'aria-expanded'],
+    ['aria-pressed on an explicit tab', '<div data-testid="odds-home" role="tab">A</div>', 'aria-pressed'],
+  ];
+  for (const [label, markup, name] of refused) {
+    const dom = await page(`${markup}<div id="p"></div>`);
+    const before = dom.window.document.documentElement.outerHTML;
+    const { log } = run(dom.window, compile(oddsRule({ patch: { [name]: bound }, targetHasNativeRole: true })));
+    assert.deepEqual(log.kinds(), ['ready', 'skipped'], label);
+    assert.equal(log.events[1].reason, 'schema', label);
+    assert.equal(dom.window.document.documentElement.outerHTML, before, label);
+  }
+  const allowed: [string, string, string][] = [
+    ['aria-invalid on a text field', '<input data-testid="odds-home" type="text">', 'aria-invalid'],
+    ['aria-invalid on a select', '<select data-testid="odds-home"><option>a</option></select>', 'aria-invalid'],
+    ['aria-expanded on a button', '<button data-testid="odds-home">A</button>', 'aria-expanded'],
+    ['aria-pressed on a button', '<button data-testid="odds-home">A</button>', 'aria-pressed'],
+    ['aria-selected on an explicit tab', '<div data-testid="odds-home" role="tab">A</div>', 'aria-selected'],
+    ['aria-selected on an option', '<select><option data-testid="odds-home">a</option></select>', 'aria-selected'],
+  ];
+  for (const [label, markup, name] of allowed) {
+    const dom = await page(`${markup}<div id="p"></div>`);
+    const { log } = run(dom.window, compile(oddsRule({ patch: { [name]: bound }, targetHasNativeRole: true })));
+    assert.deepEqual(log.kinds(), ['ready', 'applied'], label);
+  }
+});
+
+// M6. ID references were never resolved, so a name or a relationship that
+// pointed at nothing was `applied`, and losing the target was silent.
+test('core: a reference to an element that does not exist is drift, and nothing is applied', async () => {
+  const dom = await page('<button data-testid="odds-home">More</button><div id="market-panel">p</div>');
+  const before = dom.window.document.documentElement.outerHTML;
+  const dangling = oddsRule({ patch: { 'aria-controls': 'no-such-panel', 'aria-describedby': 'no-such-text' } });
+  const partial = oddsRule({ id: 'partial', patch: { 'aria-describedby': 'market-panel no-such-text' } });
+  const { log } = run(dom.window, compile(dangling, partial));
+  assert.deepEqual(log.kinds(), ['ready', 'drift', 'drift']);
+  assert.deepEqual(
+    [log.events[1].reason, log.events[1].attrs, log.events[1].matchCount],
+    ['schema', ['aria-describedby', 'aria-controls'], 1],
+  );
+  assert.deepEqual(log.events[2].attrs, ['aria-describedby'], 'every id of a list must resolve');
+  assert.equal(dom.window.document.documentElement.outerHTML, before);
+});
+
+test('core: losing the element a name refers to reverts the rule and reports drift', async () => {
+  // The shape of the promo dialog fixture.
+  const dom = await page('<div id="promo"><h2 id="promo-title">Double chips weekend</h2></div>');
+  const doc = dom.window.document;
+  const rule = oddsRule({ id: 'dialog', selector: '#promo', patch: { role: 'dialog', 'aria-labelledby': 'promo-title' } });
+  const { log, settle } = run(dom.window, compile(rule));
+  const promo = target(doc, '#promo');
+  assert.equal(promo.getAttribute('aria-labelledby'), 'promo-title');
+
+  const title = target(doc, '#promo-title');
+  title.setAttribute('id', 'promo-heading-v2');
+  await settle();
+  assert.deepEqual(attributes(promo), { id: 'promo' }, 'a dialog with a name that resolves to nothing is not left behind');
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
+  assert.deepEqual([log.events[2].reason, log.events[2].attrs], ['schema', ['role', 'aria-labelledby']]);
+  assert.deepEqual([log.events[3].reason, log.events[3].attrs], ['schema', ['aria-labelledby']]);
+  assert.equal(JSON.stringify(log.events).includes('promo-heading-v2'), false, 'the id is never reported');
+
+  title.setAttribute('id', 'promo-title');
+  await settle();
+  assert.equal(promo.getAttribute('aria-labelledby'), 'promo-title');
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied']);
+
+  // Removing the element altogether is the same loss.
+  title.remove();
+  await settle();
+  assert.deepEqual(attributes(promo), { id: 'promo' });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied', 'reverted', 'drift']);
+});
+
+test('core: the panel a disclosure controls must exist for the state to be written', async () => {
+  const dom = await page('<button data-testid="market-toggle">More markets</button><div id="wrap"><div id="market-panel" hidden>Markets</div></div>');
+  const doc = dom.window.document;
+  const rule = oddsRule({
+    selector: "[data-testid='market-toggle']",
+    targetHasNativeRole: true,
+    patch: { 'aria-expanded': { bind: { selector: '#market-panel', when: 'visible' } }, 'aria-controls': 'market-panel' },
+  });
+  const { log, settle } = run(dom.window, compile(rule));
+  const toggle = target(doc, '[data-testid="market-toggle"]');
+  const panel = target(doc, '#market-panel');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  panel.remove();
+  await settle();
+  assert.deepEqual(attributes(toggle), { 'data-testid': 'market-toggle' });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
+  target(doc, '#wrap').append(panel);
+  await settle();
+  assert.equal(toggle.getAttribute('aria-controls'), 'market-panel');
+});
+
+// N2. Nothing bounded how often a rule could be applied and taken back, or how
+// many events it could send.
+test('core: two rules that undo each other stop after a few flips, each with one budget event', async () => {
+  const dom = await page('<div id="b">b</div><div id="a">a</div><div id="noise"></div>');
+  const doc = dom.window.document;
+  const { log, settle } = run(
+    dom.window,
+    compile(
+      oddsRule({ id: 'A', selector: '#b:not([role]) ~ #a', patch: { role: 'group' } }),
+      oddsRule({ id: 'B', selector: 'body:has(#a[role]) #b', patch: { role: 'group' } }),
+    ),
+  );
+  const noise = target(doc, '#noise');
+  for (let step = 0; step < 40; step += 1) {
+    noise.setAttribute('title', String(step));
+    await settle();
+  }
+  const quiet = log.events.length;
+  const flips = (id: string) => log.events.filter((event) => event.ruleId === id && event.kind === 'reverted').length;
+  assert.ok(flips('A') <= 5 && flips('B') <= 5, `A was taken back ${flips('A')} times and B ${flips('B')}`);
+  const stopped = log.events.filter((event) => event.kind === 'skipped' && event.reason === 'budget');
+  assert.ok(stopped.length >= 1, 'a rule that flaps is stopped with reason budget');
+  assert.ok(quiet < 60, `40 unrelated mutations produced ${quiet} events`);
+  for (let step = 0; step < 40; step += 1) {
+    noise.setAttribute('title', `again ${step}`);
+    await settle();
+  }
+  assert.equal(log.events.length, quiet, 'and then both rules are quiet');
+});
+
+test('core: a rule that keeps flipping is stopped with its patch taken back', async () => {
+  const dom = await page(`<div id="list">${CELL}</div>`);
+  const doc = dom.window.document;
+  const before = doc.documentElement.outerHTML;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const list = target(doc, '#list');
+  const extra = doc.createElement('div');
+  extra.setAttribute('data-testid', 'odds-home');
+  for (let round = 0; round < 12; round += 1) {
+    list.append(extra);
+    await settle();
+    extra.remove();
+    await settle();
+  }
+  assert.equal(doc.documentElement.outerHTML, before, 'nothing is left applied');
+  assert.equal(log.of('reverted').length, 5);
+  assert.equal(log.of('applied').length, 5);
+  const last = log.events.at(-1) as (typeof log.events)[number];
+  assert.deepEqual([last.kind, last.reason, last.ruleId], ['skipped', 'budget', 'fixture-odds-cell']);
+});
+
+test('core: leaving the page through history is not a flip, however often it happens', async () => {
+  const dom = await page(CELL);
+  const doc = dom.window.document;
+  const { log } = run(dom.window, compile(oddsRule()), { maxEvaluationsPerSecond: 1000 });
+  for (let visit = 0; visit < 12; visit += 1) {
+    dom.window.history.pushState({}, '', '/other.html');
+    dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+    dom.window.history.pushState({}, '', '/odds-cell.html');
+    dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  }
+  assert.equal(target(doc).getAttribute('role'), 'button');
+  assert.equal(log.of('applied').length, 13);
+  assert.equal(log.events.filter((event) => event.reason === 'budget').length, 0);
+});
+
+test('core: a rule sends a fixed number of events in one document, says so once, and keeps working', async () => {
+  const dom = await page(`<div id="slot">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const slot = target(doc, '#slot');
+  // A price cell that is re-rendered as a new element, again and again.
+  for (let render = 0; render < 300; render += 1) {
+    const fresh = doc.createElement('div');
+    fresh.setAttribute('data-testid', 'odds-home');
+    fresh.textContent = '2.10';
+    slot.replaceChildren(fresh);
+    await settle();
+  }
+  const mine = log.events.filter((event) => event.ruleId === 'fixture-odds-cell');
+  assert.equal(mine.length, 257, '256 events, then one that says the limit was reached');
+  assert.deepEqual([mine[256].kind, mine[256].reason], ['skipped', 'budget']);
+  assert.equal(mine.filter((event) => event.reason === 'budget').length, 1);
+  assert.equal(target(doc).getAttribute('role'), 'button', 'the newest node is still repaired');
+});
+
+// M9. The core used to announce itself, with the page's path, wherever its
+// content script was injected.
+test('core: it does not start on an origin that is neither allowlisted nor the origin of a rule', async () => {
+  for (const url of [
+    'http://127.0.0.1:8888/notebooks/clients/acme-merger/notes.ipynb',
+    'http://localhost:3000/admin/users/jane.doe@example.com/edit',
+    'http://127.0.0.1:41732/odds-cell.html',
+  ]) {
+    const dom = await page(CELL, { url });
+    const doc = dom.window.document;
+    const before = doc.documentElement.outerHTML;
+    const { core, log, clock, settle } = run(dom.window, compile(oddsRule()));
+    core.evaluate();
+    target(doc).setAttribute('title', 'x');
+    dom.window.dispatchEvent(new dom.window.Event('popstate'));
+    await settle();
+    target(doc).removeAttribute('title');
+    assert.deepEqual(log.events, [], url);
+    assert.equal(core.stats().evaluations, 0, url);
+    assert.equal(clock.pending, 0, url);
+    assert.equal(doc.documentElement.outerHTML, before, url);
+    core.stop();
+  }
+});
+
+test('core: it starts on the origin of a rule even when no allowlist is passed, and on an allowlisted origin with no rule', async () => {
+  const byRule = await page(CELL);
+  const first = run(byRule.window, compile(oddsRule()), { allowlist: undefined });
+  assert.deepEqual(first.log.kinds(), ['ready', 'applied']);
+
+  const byList = await page(CELL, { url: 'https://sportsbook.example/account/SECRET-ACCOUNT/settings' });
+  const second = run(byList.window, compile(oddsRule()));
+  assert.deepEqual(second.log.events.map((event) => [event.kind, event.origin, event.path]), [
+    ['ready', 'https://sportsbook.example', '/'],
+  ]);
+});
+
+test('core: where the Navigation API exists, pushState is seen with no change to the document', async () => {
+  const dom = await page(CELL);
+  const win: any = dom.window;
+  win.navigation = new win.EventTarget();
+  const { log } = run(win, compile(oddsRule()));
+  assert.equal(target(win.document).getAttribute('role'), 'button');
+  win.history.pushState({}, '', '/account/deposit');
+  win.navigation.dispatchEvent(new win.Event('currententrychange'));
+  assert.equal(target(win.document).getAttribute('role'), null);
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted']);
+  assert.deepEqual([log.events[2].reason, log.events[2].path], ['out-of-scope', '/odds-cell.html']);
 });
