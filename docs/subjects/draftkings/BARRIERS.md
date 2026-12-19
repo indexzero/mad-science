@@ -114,8 +114,19 @@ distinct names, 40 sides on exactly three controls each, 3 markets on
 exactly forty each; page clear and signed out. So every one of the 20
 groups has a run of headings of its own that the script's selector matches.
 The capture is the `02-with-site-script.json` named below; the earlier one
-is kept beside it as `02-with-site-script.at-42550db.json`. The fixed
-helper has not yet been reviewed.
+is kept beside it as `02-with-site-script.at-42550db.json`.
+
+A second, narrower review of the fixed helper then failed it again, on two
+findings, neither seen on the measured page. The script is therefore not
+cleared for use beyond the development builds it was measured in.
+
+- A run of market headings that no group with controls used (an event that
+  shows headings and no prices and no recognised team links, or an empty
+  section) is still given to the next group if that group's own headings
+  are drawn in markup the selector misses. The check that is missing is
+  vertical: a heading must sit directly above its group.
+- A name the helper wrote is not cleared from a copy inside a shadow tree,
+  and the guard does not see one arrive there.
 
 Evidence: `var/live/draftkings/shell/01-before.json` and
 `var/live/draftkings/shell/02-with-site-script.json`. This is the WebKit
