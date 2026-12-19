@@ -1,3 +1,4 @@
+#if !DEBUG
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -66,8 +67,6 @@ final class InputTap {
     /// The tap port. nil while not installed.
     private(set) var port: CFMachPort?
     private var source: CFRunLoopSource?
-    /// The install time, for `TapTimeout`. nil while not installed.
-    private(set) var startedAt: Date?
     /// true while the tap exists.
     var isInstalled: Bool { port != nil }
     /// The tap feed. Set by `AppDelegate` to `handleChord`.
@@ -94,7 +93,7 @@ final class InputTap {
     /// both are nil. Never crash. Log the location that succeeded, or the
     /// failure once per state change.
     @discardableResult
-    func install(now: Date = Date()) -> Bool {
+    func install() -> Bool {
         if port != nil { return true }
         checkTrust()
         let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -125,7 +124,6 @@ final class InputTap {
         CGEvent.tapEnable(tap: created, enable: true)
         port = created
         self.source = source
-        startedAt = now
         loggedUnavailable = false
         log("tap installed at \(name)")
         return true
@@ -142,7 +140,6 @@ final class InputTap {
         CFMachPortInvalidate(port)
         self.port = nil
         source = nil
-        startedAt = nil
         log("tap uninstalled")
     }
 
@@ -163,3 +160,4 @@ final class InputTap {
         return true
     }
 }
+#endif

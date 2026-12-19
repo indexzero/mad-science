@@ -8,40 +8,45 @@ status: "built, stage 1 (owner verification pending)"
 
 ## Escape hatch
 
-Read this section before you build or run anything.
+**For local development**, run this from the package directory:
 
-curtain installs an input tap that swallows every mouse and keyboard event
-while the curtain is up. The tap exists in the code from dispatch 3 on.
-While the tap is installed, no key and no mouse event reaches any other
-app. A bug in the chord code locks you out of the Mac. Three layers get
-you back in. Without the Accessibility grant (see "The Accessibility
-grant" below) the tap is not installed, and the curtain still takes the
-chord from the key window.
+```sh
+swift run -c debug curtain
+```
 
-1. Debug builds drop the tap 60 seconds after it is installed. A plain
-   `swift build` is a debug build. The curtain window stays up. The mouse
-   and keyboard work again after 60 seconds. The tap is not installed again
-   until the curtain drops and rises again. A debug build also quits on
-   Command-Q while a curtain window is key. The release build never drops
-   the tap and has no Command-Q path.
-2. Use SSH from another machine and run `pkill curtain`. Keep Remote Login
-   on during the test week. Turn it on in System Settings, General, Sharing.
-3. The LaunchAgent restarts curtain when it exits. Stop the restart first
-   when you do not want it:
+After five seconds of inactivity, the debug build covers each display,
+including the menu bar and Dock, and hides the pointer. Its windows sit
+one level above screen-saver-level overlays such as Wispr Flow's panel.
+Press **Escape** or **Command-Q** while a curtain window is focused to quit
+the process. To test the regular dismissal behavior, hold Control-Option-Command-U
+for two seconds. That drops the curtain and keeps the process running.
 
-   ```sh
-   launchctl bootout gui/$(id -u)/family.curtain
-   pkill curtain
-   ```
+**If the app stops responding**, press **Option-Command-Escape**, select
+**curtain**, and click **Force Quit**. You can also use **Command-Tab**
+to switch to the launching terminal and press **Control-C**. When you
+switch away, the debug curtain yields the display and pointer to the
+other app. The debug build uses local window events.
 
-No agent installs or runs curtain on the development machine. The owner
-runs it on the family Mac. The owner checklist is in the section "Owner
-checklist" below.
+If the release LaunchAgent is loaded on the same Mac, unload it once before
+starting the debug build:
+
+```sh
+launchctl bootout "gui/$(id -u)/family.curtain"
+```
+
+This stops the agent for the current login. Its installed plist can load it
+again at the next login. To remove the login installation, use
+`bash scripts/uninstall-agent.sh`.
+
+**For the production kiosk**, the release build blocks system input while the
+curtain is up and disables Force Quit. Keep SSH available for a production
+test. From a session logged in as the account running the agent, the same
+`launchctl bootout` command stops the app and its automatic restart.
 
 ## What it does
 
 curtain is one resident macOS app for a family Mac with kid accounts.
-After five minutes without input it raises a black window on every
+The release build waits five minutes without input, then raises a black window on every
 display and swallows every input event. The curtain drops only when
 Control-Option-Command-U is held for two seconds. During awake hours,
 07:00 to 19:30, it holds a display assertion so the panel stays lit. At
@@ -58,9 +63,8 @@ swift test
 bash check.sh
 ```
 
-`check.sh` runs the release build, the test suite, and the install script
-test. It exits 0 when all three pass. That is the machine-checkable Done
-for this package.
+`check.sh` runs the release build, the Swift tests, and the install and
+permission script tests. It exits 0 when all checks pass.
 
 The release binary is at `.build/release/curtain`. Do not run it on a
 machine you cannot reach over SSH.
@@ -79,17 +83,19 @@ The curtain stays up without the tap. The chord still drops it through
 the key window. The tap is tried again on every tick, so the grant takes
 effect within one tick.
 
-Grant it once per installed binary:
+The debug build runs with ordinary window input and needs no Accessibility
+or Input Monitoring grant. The following setup is for the release kiosk.
 
-1. Open System Settings, Privacy & Security, Accessibility.
-2. Click the plus button and add the installed copy at
-   `~/Library/Application Support/family.curtain/bin/curtain`.
-   `scripts/install-agent.sh` creates it. For a test run before you
-   install, add the build output `.build/release/curtain` instead.
-3. Turn the switch on.
-
-If the log still says `tap unavailable` after the grant, also add the
-binary under System Settings, Privacy & Security, Input Monitoring.
+Run `./scripts/permissions.sh --grant installed` in the account that will run
+the LaunchAgent. On a fresh account this builds the release executable and
+copies it to `~/Library/Application Support/family.curtain/bin/`. Later runs
+check that same copy. Run `bash scripts/install-agent.sh` when you are ready
+to start Curtain at login.
+Confirm `tap installed at HID` or `tap installed at session` in the agent's
+error log when the curtain rises. The terminal and LaunchAgent can have
+different permission contexts. If the log still says `tap unavailable`,
+run `./scripts/permissions.sh --grant installed --input-monitoring`.
+Use `./scripts/permissions.sh --verify installed` to check Accessibility from the terminal.
 
 curtain asks for the grant with the system prompt once per process. The
 prompt appears at launch, before the curtain rises. The prompt does not
@@ -101,10 +107,7 @@ When the tap is installed the log says `tap installed at HID` or
 `tap installed at session`. When the tap drops it says `tap uninstalled`.
 When the curtain is down and the tap is still installed, for example
 after a screen change that left no screen, the next tick uninstalls it
-and the log also says `tap uninstalled: curtain is down`. A debug build
-logs `tap dropped by debug timeout` 60 seconds after install while the
-curtain is up. While the curtain is down the next tick removes the tap
-first, under the line above.
+and the log also says `tap uninstalled: curtain is down`.
 
 ## The pmset lines
 
@@ -142,9 +145,8 @@ sudo pmset repeat cancel
 
 ## Install and uninstall
 
-Install in each kid account, after the Accessibility grant for that
-account. Log in as the account and run the script from the package
-directory.
+Install in each kid account. Log in as the account and run these commands
+from the package directory.
 
 See what the script would write, without writing anything:
 
@@ -158,7 +160,7 @@ current `$HOME`. It writes no file and runs no `launchctl`.
 Install:
 
 ```sh
-swift build -c release
+./scripts/permissions.sh --grant installed
 bash scripts/install-agent.sh
 ```
 
@@ -166,9 +168,8 @@ The script copies `.build/release/curtain` to
 `~/Library/Application Support/family.curtain/bin/curtain`, writes
 `~/Library/LaunchAgents/family.curtain.plist`, unloads an old agent if
 one is loaded, loads the new one with `launchctl bootstrap`, and prints
-the escape hatch reminder. The copy has a stable path, so the
-Accessibility grant survives a rebuild of `.build/`. Run the script again
-after a rebuild. It is safe to run twice.
+the escape hatch reminder. Run the installer and permission check again
+after a rebuild.
 
 To install a binary from another path, pass it as the argument:
 
@@ -209,10 +210,9 @@ it. Set `CURTAIN_TEST_HOME` to use a directory of your choice.
 
 ## Owner checklist
 
-Do these in order on the family Mac: build the release binary, install
-with `scripts/install-agent.sh` in the kid account, grant Accessibility
-to the installed copy, set the pmset line. Then check each item. Keep an
-SSH session open from another machine.
+In the kid account on the family Mac, run `./scripts/permissions.sh --grant installed`,
+start the agent with `bash scripts/install-agent.sh`, then set the pmset
+wake schedule. Keep an SSH session open from another machine for these checks.
 
 - [ ] Bump the mouse and the curtain stays.
 - [ ] Hold the chord two seconds and it drops.
@@ -224,11 +224,6 @@ For the last item, set `pmset repeat` to a time a few minutes ahead, let
 the display sleep, and watch the panel light up at that time. Then set
 the schedule back to 07:00.
 
-For a first test, run a debug build before you install the agent. The
-debug build drops the tap after 60 seconds, so a mistake in the chord
-cannot lock you out for long. For that run, grant Accessibility to
-`.build/debug/curtain`.
-
 ## Configuration keys
 
 The app reads the `family.curtain` defaults domain on every tick. A
@@ -239,7 +234,7 @@ default for that key and is logged once.
 |---|---|---|---|
 | `bedtime` | string `"HH:MM"` | `"19:30"` | the end of awake hours |
 | `wake` | string `"HH:MM"` | `"07:00"` | the start of awake hours |
-| `idleThresholdSeconds` | float | `300` | seconds without input before the curtain rises |
+| `idleThresholdSeconds` | float | debug `5`, release `300` | seconds without input before the curtain rises |
 | `chordKeyCode` | integer | `32` | the virtual key code of the chord letter (32 is U) |
 | `chordModifiers` | array of string | `control`, `option`, `command` | the modifiers of the chord, an exact match |
 | `chordHoldSeconds` | float | `2.0` | how long the chord is held |

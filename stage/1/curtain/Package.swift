@@ -21,5 +21,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "CurtainCoreTests", dependencies: ["CurtainCore"]),
+        .testTarget(name: "CurtainAppTests", dependencies: ["curtain"]),
     ]
 )

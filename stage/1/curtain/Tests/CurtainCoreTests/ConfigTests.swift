@@ -7,7 +7,11 @@ struct ConfigTests {
         #expect(Config.parse(RawConfig()) == Config.defaults)
         #expect(Config.defaults.bedtime == 19 * 60 + 30)
         #expect(Config.defaults.wake == 7 * 60)
+        #if DEBUG
+        #expect(Config.defaults.idleThresholdSeconds == 5)
+        #else
         #expect(Config.defaults.idleThresholdSeconds == 300)
+        #endif
         #expect(Config.defaults.chordKeyCode == 32)
         #expect(Config.defaults.chordModifiers == [.control, .option, .command])
         #expect(Config.defaults.chordHoldSeconds == 2.0)

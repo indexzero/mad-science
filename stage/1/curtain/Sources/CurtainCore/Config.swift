@@ -4,7 +4,7 @@ public struct Config: Sendable, Equatable {
     public var bedtime: Int
     /// Minutes past midnight. Default 7 * 60.
     public var wake: Int
-    /// Default 300.
+    /// Seconds of inactivity before the curtain rises.
     public var idleThresholdSeconds: Double
     /// Default 32 (kVK_ANSI_U).
     public var chordKeyCode: Int64
@@ -15,11 +15,17 @@ public struct Config: Sendable, Equatable {
     /// Default 1.0. Clamped to 0.2...60 after parse.
     public var tickSeconds: Double
 
+    #if DEBUG
+    private static let defaultIdleSeconds = 5.0
+    #else
+    private static let defaultIdleSeconds = 300.0
+    #endif
+
     /// The default configuration.
     public static let defaults = Config(
         bedtime: 19 * 60 + 30,
         wake: 7 * 60,
-        idleThresholdSeconds: 300,
+        idleThresholdSeconds: defaultIdleSeconds,
         chordKeyCode: 32,
         chordModifiers: [.control, .option, .command],
         chordHoldSeconds: 2.0,

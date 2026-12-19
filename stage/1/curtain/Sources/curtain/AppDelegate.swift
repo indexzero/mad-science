@@ -13,15 +13,6 @@ enum ChordFeed: String {
     case tap = "tap feed"
 }
 
-/// true in a debug build, false in release. `swift build` defines DEBUG;
-/// `swift build -c release` does not. The one input of the escape hatch
-/// of design section 8, layer 1.
-#if DEBUG
-let isDebugBuild = true
-#else
-let isDebugBuild = false
-#endif
-
 /// Owns every side-effecting object and runs the tick. Design section
 /// 5.4. Everything here runs on the main actor.
 @MainActor
@@ -29,17 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = ConfigStore()
     private let curtain = CurtainController()
     private let power = PowerController()
+    #if !DEBUG
     private let tap = InputTap()
+    #endif
     private var detector = ChordDetector()
     private var config = Config.defaults
     /// System uptime of the last chord drop. nil before any drop.
     private var droppedAt: Double?
     /// `Schedule.awake` of the last tick, for the wake handler.
     private var lastAwake = false
-    /// true after the debug timeout dropped the tap. The tick does not
-    /// install the tap again until the curtain drops. Cleared on `.fired`
-    /// and on every tick that sees the curtain down.
-    private var tapTimedOut = false
     private var timer: Timer?
     private var keyMonitor: Any?
     private var wakeObserver: (any NSObjectProtocol)?
@@ -55,6 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         curtain.onChord = { [weak self] event in
             self?.handleChord(event, from: .windowOverride)
         }
+        #if DEBUG
+        log("debug curtain: press Escape or Command-Q to quit while the curtain is focused")
+        #else
         tap.onChord = { [weak self] event in
             self?.handleChord(event, from: .tap)
         }
@@ -63,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !tap.checkTrust() {
             log("accessibility not granted: the tap will be unavailable")
         }
+        #endif
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -78,6 +71,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tick()
     }
 
+    #if DEBUG
+    func applicationDidBecomeActive(_ note: Notification) {
+        curtain.screensChanged()
+        curtain.updateCursor()
+    }
+
+    func applicationDidResignActive(_ note: Notification) {
+        curtain.updateCursor()
+    }
+    #endif
+
+    func applicationWillTerminate(_ note: Notification) {
+        curtain.drop(by: "app terminating")
+    }
+
     /// Rider R-4: a local monitor sees keyDown and keyUp before the key
     /// window. While the curtain is up it feeds the detector and returns
     /// nil, so the window override never sees the same event. One path
@@ -87,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.curtain.isUp else { return event }
             #if DEBUG
             if CurtainWindow.isDebugQuit(event) {
-                log("debug Command-Q on the window monitor: terminating")
+                log("debug quit shortcut: terminating")
                 NSApplication.shared.terminate(nil)
                 return nil
             }
@@ -144,35 +152,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if actions.contains(.releaseAssertion) { power.releaseAssertion() }
         if actions.contains(.displaySleepNow) { power.displaySleepNow() }
+        #if !DEBUG
         if curtain.isUp && !NSApplication.shared.isActive {
             curtain.raise()
         }
+        #endif
         apply(detector.poll(now: uptime), from: .tickPoll)
-        // dispatch 3: InputTap install, retry, timeout. The rule runs on
-        // every tick, up or down, so a drop without a chord (a screen
-        // change with no screens, rider B3-F1) still uninstalls the tap
-        // and the debug timeout never waits on `isUp`.
-        let shouldDrop = tap.startedAt.map { startedAt in
-            TapTimeout.shouldDrop(
-                startedAt: startedAt, now: Date(),
-                limit: TapTimeout.debugLimit, isDebug: isDebugBuild)
-        } ?? false
-        let decision = TapLifecycle.decide(
-            curtainUp: curtain.isUp, tapInstalled: tap.isInstalled,
-            timedOut: tapTimedOut, shouldDrop: shouldDrop)
-        switch decision.action {
-        case .uninstallCurtainDown:
+        #if !DEBUG
+        if curtain.isUp {
+            tap.install()
+        } else if tap.isInstalled {
             tap.uninstall()
             log("tap uninstalled: curtain is down")
-        case .uninstallTimeout:
-            tap.uninstall()
-            log("tap dropped by debug timeout")
-        case .install:
-            tap.install()
-        case .none:
-            break
         }
-        tapTimedOut = decision.timedOut
+        #endif
     }
 
     /// Both feeds call this: the window feed (dispatch 2) and the tap
@@ -188,8 +181,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func apply(_ verdict: ChordVerdict, from feed: ChordFeed) {
         guard verdict == .fired else { return }
         curtain.drop(by: feed.rawValue)
+        #if !DEBUG
         tap.uninstall()
-        tapTimedOut = false
+        #endif
         detector.reset()
         droppedAt = ProcessInfo.processInfo.systemUptime
     }

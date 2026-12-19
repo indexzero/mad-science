@@ -1,7 +1,7 @@
 import AppKit
 import CurtainCore
 
-/// One borderless black window per screen at screen saver level.
+/// One borderless black window per screen.
 /// Design section 5.4. The content view is a plain NSView so a later
 /// run can swap in a canvas (design section 4.3).
 @MainActor
@@ -11,35 +11,35 @@ final class CurtainWindow: NSWindow {
     /// of `AppDelegate` is not installed (rider R-4, one path per event).
     var onChord: (ChordEvent) -> Void = { _ in }
 
-    /// Borderless, opaque black, level .screenSaver, covers `screen.frame`,
-    /// collectionBehavior [.canJoinAllSpaces, .fullScreenAuxiliary,
-    /// .stationary], ignoresMouseEvents false.
     init(screen: NSScreen) {
+        let frame = screen.frame
         super.init(
-            contentRect: screen.frame, styleMask: .borderless,
+            contentRect: frame, styleMask: .borderless,
             backing: .buffered, defer: false)
-        setFrame(screen.frame, display: false)
-        level = .screenSaver
+        // Wispr Flow's floating panel uses the screen saver level.
+        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        setFrame(frame, display: false)
+        #if DEBUG
+        hidesOnDeactivate = true
+        #endif
         isOpaque = true
         backgroundColor = .black
         hasShadow = false
         ignoresMouseEvents = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        contentView = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        contentView = NSView(frame: NSRect(origin: .zero, size: frame.size))
     }
 
     override var canBecomeKey: Bool { true }
 
     #if DEBUG
-    /// The debug Command-Q path of design section 8. The release build
-    /// has no such check and no such symbol. Shared by the window
-    /// override and the local event monitor so the check is reachable on
-    /// whichever path handles keyDown (rider R-4).
+    /// Match bare Escape or Command-Q. Command-Option-Escape belongs to macOS.
     static func isDebugQuit(_ event: NSEvent) -> Bool {
-        event.type == .keyDown
-            && event.modifierFlags.contains(.command)
-            && event.charactersIgnoringModifiers == "q"
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        return (event.keyCode == 53 && modifiers.isEmpty)
+            || (event.charactersIgnoringModifiers == "q" && modifiers == [.command])
     }
     #endif
 
@@ -64,7 +64,7 @@ final class CurtainWindow: NSWindow {
     override func keyDown(with event: NSEvent) {
         #if DEBUG
         if Self.isDebugQuit(event) {
-            log("debug Command-Q on the window override: terminating")
+            log("debug quit shortcut: terminating")
             NSApplication.shared.terminate(nil)
             return
         }
@@ -89,12 +89,14 @@ final class CurtainController {
     /// Forwarded to every window's `onChord`. Set by `AppDelegate`.
     var onChord: (ChordEvent) -> Void = { _ in }
 
-    /// The kiosk options of design section 5.4. `hideMenuBar` and each
-    /// `disable*` option are accompanied by `hideDock`, as AppKit requires.
-    static let kioskOptions: NSApplication.PresentationOptions = [
+    #if DEBUG
+    static let presentationOptions: NSApplication.PresentationOptions = [.hideDock, .hideMenuBar]
+    #else
+    static let presentationOptions: NSApplication.PresentationOptions = [
         .hideDock, .hideMenuBar, .disableProcessSwitching,
         .disableForceQuit, .disableSessionTermination,
     ]
+    #endif
 
     /// true while at least one window is up.
     var isUp: Bool { !windows.isEmpty }
@@ -124,12 +126,24 @@ final class CurtainController {
             }
             log("curtain raised on \(windows.count) screen(s)")
         }
-        if !cursorHidden {
-            NSCursor.hide()
-            cursorHidden = true
-        }
-        NSApplication.shared.presentationOptions = Self.kioskOptions
+        NSApplication.shared.presentationOptions = Self.presentationOptions
         NSApplication.shared.activate()
+        updateCursor()
+    }
+
+    func updateCursor() {
+        #if DEBUG
+        let shouldHide = isUp && NSApplication.shared.isActive
+        #else
+        let shouldHide = isUp
+        #endif
+        guard shouldHide != cursorHidden else { return }
+        if shouldHide {
+            NSCursor.hide()
+        } else {
+            NSCursor.unhide()
+        }
+        cursorHidden = shouldHide
     }
 
     /// Order out and release every window, unhide the cursor once,
@@ -142,18 +156,22 @@ final class CurtainController {
             window.orderOut(nil)
         }
         windows.removeAll()
-        if cursorHidden {
-            NSCursor.unhide()
-            cursorHidden = false
-        }
+        updateCursor()
         NSApplication.shared.presentationOptions = []
         log("curtain dropped by \(source)")
     }
 
     /// If up: drop and raise again so the window set matches the screens.
     func screensChanged() {
-        log("screens changed: \(NSScreen.screens.count) screen(s)")
         guard isUp else { return }
+        #if DEBUG
+        // Reconcile on activation if a display changes while another app is in front.
+        guard NSApplication.shared.isActive else { return }
+        #endif
+        let screens = NSScreen.screens
+        // Hiding the menu bar can change the usable area without changing any display frame.
+        guard windows.map(\.frame) != screens.map(\.frame) else { return }
+        log("screens changed: \(screens.count) screen(s)")
         drop(by: "screen change")
         raise()
     }

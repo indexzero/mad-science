@@ -4,7 +4,7 @@
 /// chord: `screensChanged()` drops it and `raise()` returns with no
 /// windows when the screen list is empty. The tap must not survive
 /// that drop, and the debug timeout must not depend on `isUp`.
-/// This type is pure. The executable applies the action.
+/// This pure rule also supports callers with a temporary, timed tap.
 public enum TapLifecycle: Sendable {
     /// What the executable does with the tap on this tick.
     public enum Action: Sendable, Equatable {

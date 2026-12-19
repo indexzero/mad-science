@@ -70,8 +70,7 @@ if [[ ! -f "$source_binary" ]]; then
 fi
 
 mkdir -p "$bin_dir" "$log_dir" "$agents_dir"
-cp -f "$source_binary" "$binary"
-chmod 755 "$binary"
+install -C -m 755 "$source_binary" "$binary"
 render > "$plist"
 
 uid="$(id -u)"
@@ -87,9 +86,9 @@ logs:      $log_dir/curtain.out.log
 Escape hatch. From another machine over SSH run: pkill curtain
 The agent restarts curtain. To stop that first run:
   launchctl bootout gui/$uid/$label
-A debug build drops the input tap 60 seconds after install.
+For a local debug session, unload this agent and run swift run -c debug curtain.
 
-Grant Accessibility to $binary
-in System Settings, Privacy & Security. Also Input Monitoring if the log
-still says "tap unavailable". See README.md.
+Set up Accessibility for the installed copy:
+  "$package_dir/scripts/permissions.sh" --grant installed
+If the log still says "tap unavailable", rerun with --input-monitoring.
 REMINDER

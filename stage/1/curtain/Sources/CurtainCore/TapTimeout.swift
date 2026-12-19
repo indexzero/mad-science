@@ -1,9 +1,7 @@
 import Foundation
 
-/// The debug escape hatch. Design section 8, layer 1.
-/// A debug build drops the tap `debugLimit` seconds after install.
-/// A release build never drops it: `isDebug` is false.
-/// This type is pure. The executable passes the `#if DEBUG` value.
+/// Timeout rule for callers that install a temporary debug tap.
+/// The Curtain executable only installs a tap in release builds.
 public enum TapTimeout: Sendable {
     /// 60 seconds.
     public static let debugLimit: TimeInterval = 60
