@@ -6,6 +6,26 @@ them, and the harness never assumes they happened: a repaired run checks for
 the extension's own `ready` event first and stops with a pointer to this
 file when it is not there.
 
+## Unlock the Mac before any live step
+
+Responsible process: the macOS login window (screen lock).
+
+Nothing can be measured in a browser, and no extension step can be checked,
+while the screen is locked: applications open no window in a locked session
+and no input reaches one. The harness never tries to get past the lock. On
+2026-12-19 at 02:20Z the session had been locked and idle for about three
+hours, and every browser and shell step stopped there.
+
+Unlock the Mac. To keep the display awake so that it does not lock again in
+the middle of a long run, you can also run this in the Terminal window the
+harness runs from (eight hours, ends by itself, changes no setting):
+
+```sh
+caffeinate -d -t 28800 &
+```
+
+`bash scripts/live.sh` checks for a locked screen first and says so.
+
 ## Done
 
 - macOS permissions. `./scripts/permissions.sh --verify` exits 0 from

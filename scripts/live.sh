@@ -97,6 +97,18 @@ selected() {
 }
 
 mkdir -p "$out"
+
+# Nothing can be measured in a browser while the screen is locked: no
+# application opens a window, and no input reaches one. Say so, instead of
+# fifteen steps that each fail for a reason that hides this one.
+if ioreg -n Root -d1 2>/dev/null | grep -q '"IOConsoleLocked" = Yes'; then
+  printf 'FAIL  the screen is locked. Live verification needs an unlocked session with the display on.
+' >&2
+  printf '      Unlock the Mac and run this again. See docs/HUMAN_TODO.md.
+' >&2
+  exit 1
+fi
+
 probe="var/DerivedData/Build/Products/Debug/A11yProbe"
 if [ ! -x "$probe" ]; then
   printf 'FAIL  the probe is not built: %s\n      Build it: ./scripts/run.sh --no-launch\n' "$probe" >&2
