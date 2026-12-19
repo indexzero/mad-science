@@ -66,23 +66,20 @@ two buttons (`docs/divergences.md`, D9).
 
 Read offline from the same captures with `A11yProbe judge`, under the
 reviewed policy file `rules/subjects/sportsbook.draftkings.com.policy.json`.
-The page reads as signed out in both browsers, by a control with DOM id
-`standardized-header-log-in-button` in the banner landmark.
+The page reads as signed out in both browsers: one enabled control with DOM
+id `standardized-header-log-in-button` in the banner landmark, and a banner
+that holds only the controls the policy lists.
 
 | Action class | Chrome 159 | Safari 27.2 |
 |---|---|---|
-| add a selection | the 140 odds toggles (B1 and B6) and nothing else | the same 140 |
+| add a selection | the 120 main odds toggles (B1) and nothing else | the same 120 |
 | remove a selection | none: no toggle is pressed on a fresh page | none |
-| expand or collapse | none: the slip header is refused (D9) | the slip header |
-| switch tab, type a stake, close an overlay | none declared or present | none |
+| expand or collapse, switch tab, type a stake, close a pop-up | none declared | none declared |
 
-Every other control on the page, 697 in Chrome and 269 or 270 in Safari, is
-refused under every action class.
-
-What already works in both browsers, so a repair must not disturb it: all
-140 odds controls expose a press action and a pressed state; the page has 9
-landmarks, 21 headings, and 4 live regions. Sport tabs are exposed with a
-selected state in both, as `AXTabButton` in Chrome.
+Every other control on the page is refused under every action class. The 20
+price controls of the card carousel (B6) are not declared: each sits in a
+promotional card, and they are left until the slip has been observed holding
+a selection.
 
 ## Main site home, `https://www.draftkings.com/`
 
