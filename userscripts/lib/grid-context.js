@@ -22,6 +22,13 @@
 // A control that was named in an earlier pass and no longer meets all of
 // that (its group lost a control, it moved, its class changed, it left the
 // page) has the name removed. A stale name on a price is worse than none.
+//
+// The helper does not forget a name it wrote. A copy of a named control,
+// made when a page re-parses its own markup, carries a label this helper
+// wrote: it is renamed and cleared like the original. A control the page
+// later names its own way (`aria-labelledby`) has this helper's label taken
+// off at once. Stopping clears every label it wrote, on originals and copies
+// alike. The one thing it will not touch is a label it never wrote.
 
 const collapse = (text) => text.replace(/\s+/g, ' ').trim();
 
@@ -100,24 +107,38 @@ const SLACK = 8;
 
 /**
  * Whether a group's controls sit where its headers say: each on its row
- * header's line, under its column header. 'unmeasurable' when the page has
- * no layout (nothing has a size).
+ * header's line and nearer to it than to any other row header of the group,
+ * and under its column header and nearer to it than to any other column.
+ * 'unmeasurable' when the page has no layout (nothing has a size).
  */
 export function alignment(group) {
-  const boxes = [...group.rows, ...group.columns].map((header) => box(header.element));
+  const rows = group.rows.map((header) => box(header.element));
+  const columns = group.columns.map((header) => box(header.element));
   const controls = group.controls.map(box);
-  if ([...boxes, ...controls].every((rect) => rect === null)) return 'unmeasurable';
-  if ([...boxes, ...controls].some((rect) => rect === null)) return 'misaligned';
-  const columns = group.columns.length;
+  const all = [...rows, ...columns, ...controls];
+  if (all.every((rect) => rect === null)) return 'unmeasurable';
+  // Some sized and some not is a layout this helper cannot read.
+  if (all.some((rect) => rect === null)) return 'misaligned';
+  const middleY = (rect) => rect.top + rect.height / 2;
+  const middleX = (rect) => rect.left + rect.width / 2;
+  // The index of the one nearest value, or -1 when two are equally near.
+  const nearest = (value, candidates) => {
+    const distances = candidates.map((candidate) => Math.abs(value - candidate));
+    const least = Math.min(...distances);
+    return distances.filter((distance) => distance === least).length === 1 ? distances.indexOf(least) : -1;
+  };
   for (let index = 0; index < controls.length; index += 1) {
     const control = controls[index];
-    const row = box(group.rows[Math.floor(index / columns)].element);
-    const column = box(group.columns[index % columns].element);
-    const centerY = control.top + control.height / 2;
-    const centerX = control.left + control.width / 2;
-    if (centerY < row.top - SLACK || centerY > row.bottom + SLACK) return 'misaligned';
-    const columnCenter = column.left + column.width / 2;
-    if (Math.abs(centerX - columnCenter) > Math.max(control.width, column.width) / 2 + SLACK) return 'misaligned';
+    const rowIndex = Math.floor(index / columns.length);
+    const columnIndex = index % columns.length;
+    const row = rows[rowIndex];
+    const column = columns[columnIndex];
+    const y = middleY(control);
+    const x = middleX(control);
+    if (y < row.top - SLACK || y > row.bottom + SLACK) return 'misaligned';
+    if (nearest(y, rows.map(middleY)) !== rowIndex) return 'misaligned';
+    if (Math.abs(x - middleX(column)) > Math.max(control.width, column.width) / 2 + SLACK) return 'misaligned';
+    if (nearest(x, columns.map(middleX)) !== columnIndex) return 'misaligned';
   }
   return 'aligned';
 }
@@ -190,30 +211,59 @@ export function planGrid(container, config) {
   return groups;
 }
 
+// The label strings a ledger's helper has written, newest last. A control
+// that carries one of them and is not in the ledger is a copy of a control
+// this helper named (the page re-parsed its markup): it is this helper's to
+// rename and to clear, not a name someone else wrote.
+const LABELS = new WeakMap();
+const LABEL_LIMIT = 4096;
+function labelsOf(written) {
+  let labels = LABELS.get(written);
+  if (!labels) {
+    labels = new Set();
+    LABELS.set(written, labels);
+  }
+  return labels;
+}
+function remember(labels, label) {
+  labels.delete(label);
+  labels.add(label);
+  if (labels.size > LABEL_LIMIT) labels.delete(labels.values().next().value);
+}
+
 /**
  * Names every control in every well-formed group under `root`, and takes
- * this helper's name back from every control it named before that is not in
- * one now.
+ * this helper's name back from every control that carries one and is not in
+ * a well-formed group now.
  *
  * `written` is a Map the caller keeps between passes: control to the exact
  * label this helper wrote. A control whose label someone else has set or
- * changed is never overwritten and never cleared.
+ * changed is never overwritten and never cleared. A control the page has
+ * since named another way (`aria-labelledby`) loses this helper's label
+ * rather than keeping one that would go stale behind it.
  */
 export function nameGridControls(root, config, written) {
-  const result = { named: 0, unchanged: 0, removed: 0, skippedGroups: 0, foreignLabels: 0 };
+  const result = { named: 0, renamed: 0, unchanged: 0, removed: 0, skippedGroups: 0, misplacedGroups: 0, foreignLabels: 0 };
+  const labels = labelsOf(written);
   const wanted = new Map();
-  for (const container of root.querySelectorAll(config.container)) {
-    for (const group of planGrid(container, config)) {
-      if (!group.ok) {
-        result.skippedGroups += 1;
-        continue;
+  const containers = [...root.querySelectorAll(config.container)];
+  // A site script may say when the page is the one it was written for.
+  const active = typeof config.active !== 'function' || config.active(root) === true;
+  if (active) {
+    for (const container of containers) {
+      for (const group of planGrid(container, config)) {
+        if (!group.ok) {
+          if (group.reason === 'count-mismatch') result.skippedGroups += 1;
+          else result.misplacedGroups += 1;
+          continue;
+        }
+        group.controls.forEach((control, index) => {
+          const row = group.rows[Math.floor(index / group.columns.length)].words;
+          const column = group.columns[index % group.columns.length].words;
+          // The control's own visible text stays in the name, unchanged and last.
+          wanted.set(control, [row, column, visibleText(control)].filter(Boolean).join(', '));
+        });
       }
-      group.controls.forEach((control, index) => {
-        const row = group.rows[Math.floor(index / group.columns.length)].words;
-        const column = group.columns[index % group.columns.length].words;
-        // The control's own visible text stays in the name, unchanged and last.
-        wanted.set(control, [row, column, visibleText(control)].filter(Boolean).join(', '));
-      });
     }
   }
 
@@ -223,43 +273,78 @@ export function nameGridControls(root, config, written) {
     if (wanted.has(control)) continue;
     if (control.getAttribute('aria-label') === mine) {
       control.removeAttribute('aria-label');
-      result.removed += 1;
+      // A node that has left the document is cleaned and not counted: the
+      // count is of names taken off the page.
+      if (control.isConnected) result.removed += 1;
     }
     written.delete(control);
+  }
+  // And from copies of such controls, which the ledger never held.
+  for (const container of containers) {
+    for (const element of container.querySelectorAll('[aria-label]')) {
+      if (!wanted.has(element) && labels.has(element.getAttribute('aria-label'))) {
+        element.removeAttribute('aria-label');
+        result.removed += 1;
+      }
+    }
   }
 
   for (const [control, label] of wanted) {
     const current = control.getAttribute('aria-label');
-    if ((current !== null && current !== written.get(control)) || control.hasAttribute('aria-labelledby')) {
+    const mine = written.get(control);
+    const own = current !== null && (current === mine || (mine === undefined && labels.has(current)));
+    if (control.hasAttribute('aria-labelledby')) {
+      // The page names it another way now.
+      if (own) {
+        control.removeAttribute('aria-label');
+        result.removed += 1;
+      }
+      written.delete(control);
+      result.foreignLabels += 1;
+      continue;
+    }
+    if (current !== null && !own) {
       // Someone else named it, or changed the name after it was written.
       result.foreignLabels += 1;
       written.delete(control);
       continue;
     }
     if (current === label) {
+      written.set(control, label);
       result.unchanged += 1;
       continue;
     }
     control.setAttribute('aria-label', label);
+    remember(labels, label);
     written.set(control, label);
-    result.named += 1;
+    if (current === null) result.named += 1;
+    else result.renamed += 1;
   }
   return result;
 }
 
 /**
- * Removes every label this helper wrote and still owns, from every control
- * it named, wherever that control is now and whatever it matches now.
+ * Removes every label this helper wrote and still owns: from every control
+ * it named, wherever that control is now and whatever it matches now, and
+ * from every copy of one anywhere under `root`.
  */
 export function unnameGridControls(root, config, written) {
   let removed = 0;
+  const labels = labelsOf(written);
   for (const [control, mine] of written) {
     if (control.getAttribute('aria-label') === mine) {
       control.removeAttribute('aria-label');
-      removed += 1;
+      if (control.isConnected) removed += 1;
     }
   }
   written.clear();
+  for (const element of root.querySelectorAll('[aria-label]')) {
+    if (labels.has(element.getAttribute('aria-label'))) {
+      element.removeAttribute('aria-label');
+      removed += 1;
+    }
+  }
+  labels.clear();
   return removed;
 }
 
@@ -267,16 +352,22 @@ export function unnameGridControls(root, config, written) {
  * Keeps the names current while the page changes: prices update, rows are
  * replaced, a market locks. One observer, debounced, with a ceiling on
  * passes per second. It watches children, text, and the attributes that
- * change what a control is or whether it shows, never `aria-label`, so its
- * own writes do not wake it. Returns a function that stops it and takes its
- * labels back.
+ * change what a control is, whether it shows, or how the page names it,
+ * never `aria-label`, so its own writes do not wake it. Returns a function
+ * that stops it and takes its labels back.
+ *
+ * What it reports: `applied` when controls that had no name are named (not
+ * when a name follows a price), `reverted` when names are taken back, and
+ * `skipped` when the number of groups it had to leave alone changes:
+ * `count-mismatch` for a group that is not rows times columns, `schema` for
+ * a group whose headers or placement are not what the script declares.
  */
 export function watchGrid({ document, window, report, signal }, config) {
   const written = new Map();
   const MIN_INTERVAL_MS = 200;
   let timer = null;
   let lastPass = 0;
-  let lastSkipped = 0;
+  let lastSkipped = '0/0';
   let stopped = false;
 
   const pass = () => {
@@ -287,10 +378,12 @@ export function watchGrid({ document, window, report, signal }, config) {
     if (result.removed > 0) report({ kind: 'reverted', matchCount: result.removed, attrs: ['aria-label'] });
     if (result.named > 0) report({ kind: 'applied', matchCount: result.named, attrs: ['aria-label'] });
     // Report skipped groups when their number changes, not on every pass.
-    if (result.skippedGroups > 0 && result.skippedGroups !== lastSkipped) {
-      report({ kind: 'skipped', matchCount: result.skippedGroups, reason: 'count-mismatch' });
+    const skipped = `${result.skippedGroups}/${result.misplacedGroups}`;
+    if (skipped !== lastSkipped) {
+      if (result.skippedGroups > 0) report({ kind: 'skipped', matchCount: result.skippedGroups, reason: 'count-mismatch' });
+      if (result.misplacedGroups > 0) report({ kind: 'skipped', matchCount: result.misplacedGroups, reason: 'schema' });
     }
-    lastSkipped = result.skippedGroups;
+    lastSkipped = skipped;
   };
 
   const schedule = () => {
@@ -305,7 +398,7 @@ export function watchGrid({ document, window, report, signal }, config) {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['class', 'hidden', 'aria-hidden', 'style', 'alt'],
+    attributeFilter: ['class', 'hidden', 'aria-hidden', 'aria-labelledby', 'style', 'alt', 'id'],
   });
   pass();
 

@@ -15,7 +15,8 @@
 // Repair: give each control the reading a data table would give it, row
 // header then column header then the control's own visible text. That is all
 // this script does. It adds one attribute, aria-label, and takes it back when
-// a control stops fitting or its scope ends. It never activates anything.
+// a control stops fitting, the page stops being the signed-out one, or its
+// scope ends. It never activates anything.
 //
 // The selectors below are this site's markup as measured on that date. The
 // helper names a control only when its group is exactly rows times columns
@@ -41,5 +42,8 @@ export default function run(context) {
     columnHeader: { selector: '.cb-market__label--truncate-strings' },
     control: { selector: '.cb-market__button' },
     layout: 'required',
+    // The measured page is the signed-out one. Its header holds this log-in
+    // control; a page without it has not been measured and is left alone.
+    active: (document) => document.getElementById('standardized-header-log-in-button') !== null,
   });
 }

@@ -162,7 +162,8 @@ describe('naming', () => {
     nameGridControls(document, CONFIG, written);
     document.querySelector('.price .odds').textContent = '2.05';
     const result = nameGridControls(document, CONFIG, written);
-    assert.equal(result.named, 1);
+    assert.equal(result.renamed, 1);
+    assert.equal(result.named, 0, 'a name that follows a price is not a newly named control');
     assert.equal(labels(document)[0], 'Marrow Bay Otters, Line, +3.5 2.05');
   });
 
@@ -213,14 +214,27 @@ describe('watching', () => {
     const { document } = window;
     const events = [];
     const controller = new window.AbortController();
-    watchGrid({ document, window, report: (event) => events.push(event), signal: controller.signal }, CONFIG);
+    // Every pass after the first is started by a timer, so counting the
+    // timers the helper sets counts the passes it was woken for.
+    let timers = 0;
+    const counted = {
+      setTimeout: (...args) => { timers += 1; return window.setTimeout(...args); },
+      clearTimeout: (id) => window.clearTimeout(id),
+      performance: window.performance,
+      MutationObserver: window.MutationObserver,
+    };
+    watchGrid({ document, window: counted, report: (event) => events.push(event), signal: controller.signal }, CONFIG);
+    assert.equal(labels(document).filter(Boolean).length, 12);
     await settle(window, 500);
-    assert.equal(events.length, 1, 'no pass ran in response to its own aria-label writes');
+    assert.equal(timers, 0, 'its own twelve aria-label writes woke nothing');
+    assert.equal(events.length, 1);
 
     const odds = document.querySelector('.price .odds');
     for (let i = 0; i < 200; i += 1) odds.textContent = `2.${10 + (i % 80)}`;
-    await settle(window, 600);
-    assert.ok(events.length <= 4, `200 changes produced ${events.length} reports`);
+    await settle(window, 700);
+    assert.ok(timers >= 1 && timers <= 4, `200 changes in one turn started ${timers} passes`);
+    assert.equal(labels(document)[0], 'Marrow Bay Otters, Line, +3.5 2.49', 'and the name ends on the last price');
+    assert.equal(events.length, 1, 'a name following a price is not reported as newly applied');
     controller.abort();
     window.close();
   });
@@ -261,7 +275,8 @@ describe('taking a name back', () => {
     prices[1].replaceWith(placeholder);
     prices[0].querySelector('.odds').textContent = '9.99';
     const result = nameGridControls(document, CONFIG, written);
-    assert.equal(result.removed, 6, 'all six names of that group are taken back, the detached control included');
+    assert.equal(result.removed, 5, 'the five names still on the page are taken back');
+    assert.equal(prices[1].getAttribute('aria-label'), null, 'and the control that left the page is cleaned too, uncounted');
     assert.equal(result.skippedGroups, 1);
     for (const control of [prices[0], prices[2], prices[3], prices[4], prices[5]]) {
       assert.equal(control.getAttribute('aria-label'), null, 'no stale name stays on a control of the malformed group');
@@ -340,7 +355,7 @@ describe('which header a control belongs to', () => {
     const { document } = dom(html).window;
     const result = nameGridControls(document, CONFIG, new Map());
     assert.equal(result.named, 0);
-    assert.equal(result.skippedGroups, 1);
+    assert.equal(result.misplacedGroups, 1, 'a group with no row header is left alone');
     assert.deepEqual(labels(document), [null, null, null, null]);
   });
 
@@ -423,13 +438,191 @@ describe('watching a group that stops fitting', () => {
     prices[0].querySelector('.odds').textContent = '9.99';
     await settle(window);
     assert.equal(prices[0].getAttribute('aria-label'), null);
-    assert.deepEqual(events.map((event) => `${event.kind}:${event.matchCount}`), ['applied:12', 'reverted:6', 'skipped:1']);
+    assert.deepEqual(events.map((event) => `${event.kind}:${event.matchCount}`), ['applied:12', 'reverted:5', 'skipped:1']);
     // A class change alone wakes it too.
     prices[11].className = 'price--locked';
     await settle(window);
     assert.equal(prices[6].getAttribute('aria-label'), null, 'the second group no longer fits either');
     controller.abort();
     assert.deepEqual([...document.querySelectorAll('[aria-label]')], []);
+    window.close();
+  });
+});
+
+
+// The inputs of the third review (D-013): two more ways a name the helper
+// wrote could be forgotten and left on a control.
+
+describe('a name the helper wrote is never forgotten', () => {
+  test('a control the page names another way loses the helper\'s label, and gets a fresh one when the page lets go', () => {
+    const { document } = dom(board()).window;
+    const written = new Map();
+    nameGridControls(document, CONFIG, written);
+    const first = document.querySelector('.price');
+    first.setAttribute('aria-labelledby', 'sel-1');
+    let result = nameGridControls(document, CONFIG, written);
+    assert.equal(result.removed, 1);
+    assert.equal(first.getAttribute('aria-label'), null, 'no label of the helper\'s stays behind the page\'s own naming');
+    first.removeAttribute('aria-labelledby');
+    first.querySelector('.odds').textContent = '9.99';
+    result = nameGridControls(document, CONFIG, written);
+    assert.equal(first.getAttribute('aria-label'), 'Marrow Bay Otters, Line, +3.5 9.99');
+    unnameGridControls(document, CONFIG, written);
+    assert.deepEqual([...document.querySelectorAll('[aria-label]')], []);
+  });
+
+  test('copies made when the page re-parses its markup are the helper\'s own: renamed with the price and cleared at the end', () => {
+    const { document } = dom(board()).window;
+    const written = new Map();
+    nameGridControls(document, CONFIG, written);
+    const main = document.querySelector('main');
+    main.innerHTML = main.innerHTML;
+    const copies = [...document.querySelectorAll('.price')];
+    assert.equal(copies[0].getAttribute('aria-label'), 'Marrow Bay Otters, Line, +3.5 1.91', 'the copy carries the old label');
+    copies[0].querySelector('.odds').textContent = '9.99';
+    const result = nameGridControls(document, CONFIG, written);
+    assert.equal(copies[0].getAttribute('aria-label'), 'Marrow Bay Otters, Line, +3.5 9.99', 'and it is renamed, not left stale');
+    assert.equal(result.named, 0);
+    assert.equal(result.renamed, 1);
+    assert.equal(result.foreignLabels, 0);
+    assert.equal(unnameGridControls(document, CONFIG, written), 12);
+    assert.deepEqual([...document.querySelectorAll('[aria-label]')], [], 'nothing is left after the scope ends');
+  });
+
+  test('a copy in a group that no longer fits, or that no longer matches, is cleared too', () => {
+    const { document } = dom(board()).window;
+    const written = new Map();
+    nameGridControls(document, CONFIG, written);
+    const main = document.querySelector('main');
+    main.innerHTML = main.innerHTML;
+    const copies = [...document.querySelectorAll('.price')];
+    copies[1].remove();
+    copies[6].className = 'price--locked';
+    const result = nameGridControls(document, CONFIG, written);
+    assert.equal(result.removed, 11, 'five left in the first group, and all six of the second');
+    assert.deepEqual([...document.querySelectorAll('.board [aria-label]')], []);
+  });
+
+  test('a name the page wrote itself is still never touched', () => {
+    const { document } = dom(board()).window;
+    const written = new Map();
+    const first = document.querySelector('.price');
+    first.setAttribute('aria-label', 'Named by the page');
+    nameGridControls(document, CONFIG, written);
+    unnameGridControls(document, CONFIG, written);
+    assert.equal(first.getAttribute('aria-label'), 'Named by the page');
+  });
+});
+
+describe('when the page is not the one the script was written for', () => {
+  test('nothing is named, and names already written are taken back', () => {
+    const { document } = dom(board()).window;
+    const marker = document.createElement('a');
+    marker.id = 'log-in';
+    document.body.append(marker);
+    const config = { ...CONFIG, active: (root) => root.getElementById('log-in') !== null };
+    const written = new Map();
+    assert.equal(nameGridControls(document, config, written).named, 12);
+    marker.remove();
+    const result = nameGridControls(document, config, written);
+    assert.equal(result.removed, 12);
+    assert.deepEqual(labels(document).filter(Boolean), []);
+    assert.equal(nameGridControls(document, config, new Map()).named, 0);
+  });
+});
+
+describe('placement, more closely', () => {
+  function place(document, positions) {
+    for (const [selector, rects] of Object.entries(positions)) {
+      [...document.querySelectorAll(selector)].forEach((element, index) => {
+        const [left, top, width, height] = rects[index] ?? [0, 0, 0, 0];
+        element.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height });
+      });
+    }
+  }
+  const grid = `<!doctype html><html lang="en"><body><div class="board">
+    <span class="col">Spread</span><span class="col">Total</span>
+    <a class="side" href="#a"><span class="crest"></span><span>Harbor City</span></a>
+    <a class="side" href="#b"><span class="crest"></span><span>Ridge Town</span></a>
+    ${cell('', '1.10')}${cell('', '1.20')}${cell('', '1.30')}${cell('', '1.40')}
+  </div></body></html>`;
+  const reasonFor = (document, prices, headers = {}) => {
+    place(document, { '.col': [[300, 0, 90, 14], [400, 0, 90, 14]], 'a.side': [[0, 20, 250, 14], [0, 36, 250, 14]], ...headers, '.price': prices });
+    return planGrid(document.querySelector('.board'), CONFIG)[0];
+  };
+
+  test('rows packed sixteen points apart: controls on the wrong row\'s line are refused', () => {
+    // In the page's order the first two controls sit on the second row.
+    const swapped = reasonFor(dom(grid).window.document, [[300, 36, 90, 14], [400, 36, 90, 14], [300, 20, 90, 14], [400, 20, 90, 14]]);
+    assert.equal(swapped.ok, false);
+    assert.equal(swapped.reason, 'misaligned');
+    const right = reasonFor(dom(grid).window.document, [[300, 20, 90, 14], [400, 20, 90, 14], [300, 36, 90, 14], [400, 36, 90, 14]]);
+    assert.equal(right.ok, true);
+  });
+
+  test('controls under the other column are refused', () => {
+    const swapped = reasonFor(dom(grid).window.document, [[400, 20, 90, 14], [300, 20, 90, 14], [400, 36, 90, 14], [300, 36, 90, 14]]);
+    assert.equal(swapped.reason, 'misaligned');
+    // Columns closer together than a control is wide: nearest decides.
+    const tight = reasonFor(dom(grid).window.document,
+      [[340, 20, 90, 14], [300, 20, 90, 14], [340, 36, 90, 14], [300, 36, 90, 14]],
+      { '.col': [[300, 0, 90, 14], [340, 0, 90, 14]] });
+    assert.equal(tight.reason, 'misaligned');
+  });
+
+  test('a layout only partly measurable is refused', () => {
+    const { document } = dom(grid).window;
+    const group = reasonFor(document, [[300, 20, 90, 14], [400, 20, 90, 14], [300, 36, 90, 14]]);
+    assert.equal(group.reason, 'misaligned', 'one control has no size');
+    assert.equal(alignment(group), 'misaligned');
+  });
+
+  test('a hidden control is not a control, so its group stops fitting', () => {
+    const { document } = dom(grid).window;
+    document.querySelectorAll('.price')[3].hidden = true;
+    const [group] = planGrid(document.querySelector('.board'), CONFIG);
+    assert.equal(group.controls.length, 3);
+    assert.equal(group.reason, 'count-mismatch');
+  });
+});
+
+describe('what wakes the watcher and what it reports', () => {
+  const settle = (window, ms = 400) => new Promise((done) => window.setTimeout(done, ms));
+
+  test('hiding a control, and the page naming one, each wake it; a misplaced group is reported as such', async () => {
+    const { window } = dom(board());
+    const { document } = window;
+    const events = [];
+    const controller = new window.AbortController();
+    watchGrid({ document, window, report: (event) => events.push(event), signal: controller.signal }, CONFIG);
+    const prices = [...document.querySelectorAll('.price')];
+    prices[0].hidden = true;
+    await settle(window);
+    assert.equal(prices[1].getAttribute('aria-label'), null, 'a hidden attribute alone woke it and the group was cleared');
+    prices[7].setAttribute('aria-labelledby', 'elsewhere');
+    await settle(window);
+    assert.equal(prices[7].getAttribute('aria-label'), null, 'aria-labelledby alone woke it');
+    prices[8].style.display = 'none';
+    await settle(window);
+    assert.equal(prices[9].getAttribute('aria-label'), null, 'a style change alone woke it');
+    assert.deepEqual(events.map((event) => `${event.kind}:${event.matchCount}${event.reason ? `:${event.reason}` : ''}`),
+      ['applied:12', 'reverted:6', 'skipped:1:count-mismatch', 'reverted:1', 'reverted:5', 'skipped:2:count-mismatch']);
+    controller.abort();
+    window.close();
+  });
+
+  test('a group with no row header is reported with its own reason', async () => {
+    const html = `<!doctype html><html lang="en"><body><div class="board">
+      <span class="col">Spread</span>
+      <a class="side" href="#c"><span>No crest here</span></a>
+      ${cell('', '1.10')}
+    </div></body></html>`;
+    const { window } = dom(html);
+    const events = [];
+    const controller = new window.AbortController();
+    watchGrid({ document: window.document, window, report: (event) => events.push(event), signal: controller.signal }, CONFIG);
+    assert.deepEqual(events, [{ kind: 'skipped', matchCount: 1, reason: 'schema' }]);
+    controller.abort();
     window.close();
   });
 });
