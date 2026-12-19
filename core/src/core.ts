@@ -26,10 +26,14 @@ import {
   hasAuthorSemantics,
   hasNativeInteractiveRole,
   hasRole,
+  inListContext,
   insideNativeInteractive,
-  isNativeLink,
-  nameContainsVisibleText,
+  isNativeControl,
+  nameContainsShown,
+  nameFollowsContent,
   resolvesEveryReference,
+  sameAsPatch,
+  shownText,
   supportsPatchStates,
 } from './semantics.ts';
 import { observeResources } from './net.ts';
@@ -73,9 +77,24 @@ type Written = { prior: string | null; current: string };
 
 type NodeRecord = {
   attrs: Map<string, Written>;
+  // Attributes the author had already set to the patch's own value. They are
+  // not written, not restored, and not removed on revert; if the author
+  // changes one, the rule steps back.
+  readonly kept: Set<string>;
   // True when this rule made the node answer the keyboard.
   keys: boolean;
   restores: number;
+};
+
+// Where a patched node sat when the rule patched it: its kind and its parent.
+// A node the page puts in its place after it left is recognised by these.
+type Slot = {
+  readonly localName: string;
+  readonly namespace: string | null;
+  readonly parent: WeakRef<Node> | null;
+  // The attributes the author had set there to the patch's value; a copy put
+  // in its place keeps them as the author's.
+  readonly kept: ReadonlySet<string>;
 };
 
 type Phase = 'new' | 'applied' | 'held' | 'frame' | 'out' | 'disabled';
@@ -86,27 +105,35 @@ type RuleState = {
   // What holds the rule off while it is `held`, so one cause is reported once.
   cause: string;
   // Weak index of the nodes this rule has patched, so a revert can reach
-  // them without the core keeping any node alive.
-  readonly nodes: Set<WeakRef<Element>>;
-  // True once the rule has written its patch in this document. Only then can
-  // a node it holds no record for be a copy of one it patched.
-  everApplied: boolean;
-  // Times the rule was applied and then taken back on this page.
-  flaps: number;
-  // Events sent for this rule in this document.
-  events: number;
-  muted: boolean;
+  // them without the core keeping any node alive, each with its slot.
+  readonly nodes: Map<WeakRef<Element>, Slot>;
+  // Nodes this rule patched and then took back. The same node patched again
+  // is a flap; a new node in its place is not.
+  reverted: WeakSet<Element>;
+  // When each recent flap happened.
+  flaps: number[];
+  // Controls this rule gave a literal name while they showed text. Such a
+  // control that shows no text later is drift.
+  readonly hadText: WeakSet<Element>;
+  // Events sent for this rule in this document: `applied` events, and every
+  // other kind, each against its own cap.
+  applied: number;
+  others: number;
+  // True when the cap on other events was reached; the rule is then stopped.
+  exhausted: boolean;
 };
 
 // A control the core makes answer the keyboard, and which keys it answers.
 type KeyTarget = { readonly enter: boolean; readonly space: boolean; readonly role: string };
 
 // A key press whose effect is decided once every listener on the page has
-// seen the event.
+// seen it: for Enter its keydown and, when it comes in time, its keyup; for
+// Space its keydown and its keyup.
 type Decision = {
   readonly element: Element;
   readonly target: KeyTarget;
-  readonly event: Event;
+  readonly key: 'Enter' | ' ';
+  readonly events: Event[];
   clicked: boolean;
   timer: unknown;
 };
@@ -131,13 +158,19 @@ const BUDGET_WINDOW_MS = 1000;
 // How often the core puts back an attribute the page keeps removing before it
 // gives the rule up for this document.
 const MAX_RESTORES = 3;
-// How often a rule may be applied and taken back on one page before it is
-// stopped. Two rules that undo each other, or a page that keeps toggling a
-// second match, would otherwise flip for as long as the page is open.
+// How often one node may be taken back and patched again within the window
+// before the rule is stopped. Two rules that undo each other, or a page that
+// keeps toggling a second match, would otherwise flip for as long as the page
+// is open. A node the page replaced with a new one is not a flap.
 const MAX_FLAPS = 5;
-// How many events one rule may send in one document. One `skipped` event with
-// reason `budget` says the limit was reached; the rule keeps working.
+const FLAP_WINDOW_MS = 10_000;
+// How many `applied` events one rule may send in one document. One `skipped`
+// event with reason `budget` says the limit was reached; the rule keeps
+// working. Every other kind of event has a cap of the same size; when that is
+// reached the rule is stopped, so it never acts with nothing reported.
 const MAX_RULE_EVENTS = 256;
+// How long Enter waits for its keyup before it is decided.
+const ENTER_WAIT_MS = 100;
 const REFERENCE_ATTRIBUTES = ['aria-labelledby', 'aria-describedby', 'aria-controls'] as const;
 
 const IDLE: Core = { evaluate() {}, stop() {}, stats: () => ({ evaluations: 0 }) };
@@ -195,11 +228,13 @@ export function startCore(options: CoreOptions): Core {
     rule,
     phase: 'new' as Phase,
     cause: '',
-    nodes: new Set<WeakRef<Element>>(),
-    everApplied: false,
-    flaps: 0,
-    events: 0,
-    muted: false,
+    nodes: new Map<WeakRef<Element>, Slot>(),
+    reverted: new WeakSet<Element>(),
+    flaps: [],
+    hadText: new WeakSet<Element>(),
+    applied: 0,
+    others: 0,
+    exhausted: false,
   }));
   const scopes = rules.map((rule) => rule.scope);
   const stamps: number[] = [];
@@ -230,19 +265,32 @@ export function startCore(options: CoreOptions): Core {
   };
 
   // An event about one rule. Its path is the rule's own, wherever the page
-  // has navigated to since. Each rule has a fixed number of events to spend.
-  const report = (state: RuleState, kind: EventKind, fields: EventFields = {}): void => {
-    if (state.muted) return;
-    const over = state.events >= MAX_RULE_EVENTS;
-    state.events += 1;
-    state.muted = over;
+  // has navigated to since.
+  const send = (state: RuleState, kind: EventKind, fields: EventFields): void => {
     try {
       const path = scopePath(state.rule.scope);
-      const sent: EventFields = over ? { ruleId: state.rule.id, reason: 'budget' } : { ruleId: state.rule.id, ...fields };
-      host.report(makeEvent(over ? 'skipped' : kind, origin, path, clock.now(), sent));
+      host.report(makeEvent(kind, origin, path, clock.now(), { ruleId: state.rule.id, ...fields }));
     } catch {
       // Reporting never breaks the page.
     }
+  };
+
+  // Each rule has a fixed number of events to spend. Past the cap on
+  // `applied`, one `skipped`/`budget` says so and the rule keeps working. The
+  // cap on every other kind is never passed: the event that reaches it marks
+  // the rule exhausted, and the rule is stopped at the end of its evaluation.
+  const report = (state: RuleState, kind: EventKind, fields: EventFields = {}): void => {
+    if (kind === 'applied') {
+      if (state.applied > MAX_RULE_EVENTS) return;
+      state.applied += 1;
+      if (state.applied > MAX_RULE_EVENTS) send(state, 'skipped', { reason: 'budget' });
+      else send(state, kind, fields);
+      return;
+    }
+    if (state.exhausted) return;
+    state.others += 1;
+    send(state, kind, fields);
+    if (state.others >= MAX_RULE_EVENTS) state.exhausted = true;
   };
 
   // The single place an attribute is written or removed. `name` is always one
@@ -292,20 +340,38 @@ export function startCore(options: CoreOptions): Core {
 
   // --- keyboard -------------------------------------------------------------
   //
-  // Enter activates on keydown and Space on keyup, as on a native button, and
-  // activation is the element's own click(). The core does not act while the
-  // key event is still travelling: it decides in a task of its own, after
-  // every listener of the page has run. A page that handles the key itself,
-  // on the control or by delegation from an ancestor, shows by then, either
-  // because it cancelled the event or because its click already reached the
-  // control, and the core adds no second activation.
+  // Enter and Space activate as on a native button, and activation is the
+  // element's own click(). The core does not act while a key event is still
+  // travelling. Enter is decided at its keyup, or 100 ms after its keydown if
+  // the key is still down; Space at its keyup. Either way the decision runs in
+  // a task of its own, after every listener of the page has run. A page that
+  // handles the key itself, on the control or by delegation from an ancestor,
+  // shows by then, either because it cancelled one of the events or because
+  // its click already reached the control, and the core adds no second
+  // activation.
   //
   // All of this is done from listeners on the window, found by a WeakMap
   // lookup of the event's first target. A patched element gets no listener.
 
+  // True when the element may be activated now: it is in the document, is
+  // displayed, takes pointer events, and is not marked disabled.
+  const operable = (element: Element): boolean => {
+    if (!element.isConnected) return false;
+    if ((element.getAttribute('aria-disabled') ?? '').trim().toLowerCase() === 'true') return false;
+    try {
+      if (win.getComputedStyle(element).pointerEvents === 'none') return false;
+      for (let node: Element | null = element; node !== null; node = node.parentElement) {
+        if (node.hasAttribute('hidden') || win.getComputedStyle(node).display === 'none') return false;
+      }
+    } catch {
+      return false;
+    }
+    return true;
+  };
+
   const activate = (element: Element, target: KeyTarget): void => {
     if (stopped || keyTargets.get(element) !== target) return;
-    if (element.getAttribute('role') !== target.role) return;
+    if (element.getAttribute('role') !== target.role || !operable(element)) return;
     ownClick = true;
     try {
       (element as HTMLElement).click();
@@ -316,20 +382,35 @@ export function startCore(options: CoreOptions): Core {
     }
   };
 
-  const schedule = (decision: Decision): void => {
+  const schedule = (decision: Decision, ms: number): void => {
     if (decision.timer !== null) clock.clearTimeout(decision.timer);
     decision.timer = clock.setTimeout(() => {
       decisions.delete(decision);
-      if (decision.event.defaultPrevented || decision.clicked) return;
+      if (decision.clicked || decision.events.some((event) => event.defaultPrevented)) return;
       activate(decision.element, decision.target);
-    }, 0);
+    }, ms);
   };
 
-  const decideLater = (element: Element, target: KeyTarget, event: Event, clicked: boolean): void => {
-    const decision: Decision = { element, target, event, clicked, timer: null };
+  const decideLater = (
+    element: Element,
+    target: KeyTarget,
+    key: 'Enter' | ' ',
+    events: Event[],
+    clicked: boolean,
+    ms: number,
+  ): void => {
+    const decision: Decision = { element, target, key, events, clicked, timer: null };
     decisions.add(decision);
-    decisionFor.set(event, decision);
-    schedule(decision);
+    for (const event of events) decisionFor.set(event, decision);
+    schedule(decision, ms);
+  };
+
+  // The Enter press on this element still waiting for its keyup, if any.
+  const pendingEnter = (element: Element): Decision | undefined => {
+    for (const decision of decisions) {
+      if (decision.key === 'Enter' && decision.element === element && decision.events.length === 1) return decision;
+    }
+    return undefined;
   };
 
   const targetOf = (event: Event): [Element, KeyTarget] | null => {
@@ -348,8 +429,12 @@ export function startCore(options: CoreOptions): Core {
     const [element, target] = found;
     const plain = !key.isComposing && !hasModifier(key);
     if (key.key === 'Enter') {
-      // One activation for one press: a held key does not repeat it.
-      if (target.enter && plain && !key.repeat) decideLater(element, target, key, false);
+      // One activation for one press: a held key does not repeat it, and a
+      // second keydown while the first is undecided (a copy the page
+      // dispatched) is not a second press.
+      if (target.enter && plain && !key.repeat && pendingEnter(element) === undefined) {
+        decideLater(element, target, 'Enter', [key], false, ENTER_WAIT_MS);
+      }
       return;
     }
     if (!target.space) return;
@@ -357,17 +442,16 @@ export function startCore(options: CoreOptions): Core {
     else if (!key.repeat) press = { element, target, down: key, ours: false, clicked: false };
   };
 
-  // Queues a decision again, behind any timer a listener of the page set
-  // while it handled the same event.
+  // Queues a decision made at a keyup again, behind any timer a listener of
+  // the page set while it handled the same event.
   const requeue = (event: Event): void => {
     const decision = decisionFor.get(event);
-    if (decision !== undefined && decisions.has(decision)) schedule(decision);
+    if (decision !== undefined && decisions.has(decision) && decision.events.at(-1) === event) schedule(decision, 0);
   };
 
   // Last on the path. A Space keydown that nobody on the page cancelled is
   // cancelled here, so the page does not scroll under the control.
   const onKeydownLast = (event: Event): void => {
-    requeue(event);
     const key = event as KeyboardEvent;
     if (key.key !== ' ' || key.isComposing || hasModifier(key) || key.defaultPrevented) return;
     const found = targetOf(key);
@@ -378,15 +462,28 @@ export function startCore(options: CoreOptions): Core {
 
   const onKeyupFirst = (event: Event): void => {
     const key = event as KeyboardEvent;
-    // Any key coming up ends the press in progress, wherever it comes up.
+    if (key.key === 'Enter') {
+      // The keyup of an Enter press still waiting decides it, wherever focus
+      // has gone since: a listener may have moved it.
+      for (const decision of Array.from(decisions)) {
+        if (decision.key !== 'Enter' || decision.events.length !== 1) continue;
+        decision.events.push(key);
+        decisionFor.set(key, decision);
+        schedule(decision, 0);
+      }
+      return;
+    }
+    // Only Space coming up ends a Space press: a key rolled over it, such as
+    // Tab released after Space went down, does not.
+    if (key.key !== ' ') return;
     const pressed = press;
     press = null;
-    if (pressed === null || key.key !== ' ' || key.isComposing || hasModifier(key)) return;
+    if (pressed === null || key.isComposing || hasModifier(key)) return;
     if (firstTarget(key) !== pressed.element) return;
     // A keydown the page cancelled is not a press. The core's own cancel,
     // made only when nobody else had, does not count against it.
     if (pressed.down.defaultPrevented && !pressed.ours) return;
-    decideLater(pressed.element, pressed.target, key, pressed.clicked);
+    decideLater(pressed.element, pressed.target, ' ', [key], pressed.clicked, 0);
   };
 
   // A click that reaches a control while a key press on it is undecided came
@@ -431,12 +528,10 @@ export function startCore(options: CoreOptions): Core {
   };
 
   // Which keys the core answers for on this element, or null for none. An
-  // element that is keyboard operable on its own gets nothing added, with one
-  // exception: a native link announced as a button under a reviewed override
-  // answers Enter itself and is given Space, which every button answers.
+  // element that is keyboard operable on its own gets nothing added. (A native
+  // control is never patched at all, not even under a reviewed override.)
   const keysFor = (element: Element, rule: Rule): KeyTarget | null => {
     const role = rule.patch.role as string;
-    if (isNativeLink(element)) return role === 'button' ? { enter: false, space: true, role } : null;
     if (hasNativeInteractiveRole(element) || insideNativeInteractive(element)) return null;
     return { enter: true, space: role === 'button', role };
   };
@@ -474,29 +569,43 @@ export function startCore(options: CoreOptions): Core {
     if (byRule.size === 0) records.delete(element);
   };
 
-  const revertRule = (state: RuleState): string[] => {
+  // Takes back everything the rule wrote. A node taken back by `hold` is
+  // remembered, so that patching the same node again counts as a flap.
+  const revertRule = (state: RuleState, remember = false): string[] => {
     const removed = new Set<string>();
-    for (const reference of state.nodes) {
+    for (const reference of state.nodes.keys()) {
       const element = reference.deref();
-      if (element !== undefined) revertNode(state.rule.id, element, removed);
+      if (element === undefined) continue;
+      revertNode(state.rule.id, element, removed);
+      if (remember) state.reverted.add(element);
     }
     state.nodes.clear();
     return ATTRIBUTE_NAMES.filter((name) => removed.has(name));
   };
 
   // True when a node the core holds no record for carries every attribute of
-  // the patch with exactly the rule's own values. Once the rule has applied
-  // in this document, such a node is a copy the page made of one it patched:
-  // a clone, or the same markup parsed again. It has the attributes and none
-  // of the behaviour.
-  const isOrphan = (element: Element, state: RuleState, desired: readonly [string, string][]): boolean => {
-    if (!state.everApplied || ownedByAnotherRule(element, state.rule.id, desired)) return false;
-    return desired.every(([name, wanted]) => {
+  // the patch with exactly the rule's own values (a bound state may hold
+  // either value: on a copy it is the value of the moment it was copied).
+  const carriesPatch = (element: Element, rule: Rule, desired: readonly [string, string][]): boolean =>
+    desired.every(([name, wanted]) => {
       const now = element.getAttribute(name);
       if (now === wanted) return true;
-      // A bound state on a copy holds the value of the moment it was copied.
-      return typeof state.rule.patch[name as keyof Rule['patch']] !== 'string' && (now === 'true' || now === 'false');
+      return typeof rule.patch[name as keyof Rule['patch']] !== 'string' && (now === 'true' || now === 'false');
     });
+
+  // The slot of a patched node that has left the document, of the same kind
+  // and under the same parent as `element`, or null. Such a node may be taken
+  // over as a copy the page put in its place. Each slot is used once.
+  const takeSlot = (element: Element, gone: Slot[]): Slot | null => {
+    const parent = element.parentNode;
+    const index = gone.findIndex(
+      (slot) =>
+        slot.localName === element.localName &&
+        slot.namespace === element.namespaceURI &&
+        parent !== null &&
+        slot.parent?.deref() === parent,
+    );
+    return index === -1 ? null : (gone.splice(index, 1)[0] as Slot);
   };
 
   // Stops a rule for the rest of this document.
@@ -509,54 +618,37 @@ export function startCore(options: CoreOptions): Core {
     state.phase = 'disabled';
   };
 
+  // Stops a rule for the rest of this document because it spent its budget:
+  // it flapped, or it reached the cap on events other than `applied`.
+  // Everything it wrote is taken back, and one final `skipped`/`budget` event
+  // names what was, past every cap.
+  const stopForBudget = (state: RuleState): void => {
+    const attrs = revertRule(state);
+    send(state, 'skipped', attrs.length > 0 ? { reason: 'budget', attrs } : { reason: 'budget' });
+    state.phase = 'disabled';
+  };
+
   // Holds a rule off while its count is right but it cannot be applied, or
-  // while its count is wrong. Everything the rule wrote is taken back, and so
-  // is what copies of its nodes still carry. The cause is reported once, and
-  // again only when it changes.
-  const hold = (
-    state: RuleState,
-    kind: 'skipped' | 'drift',
-    reason: Reason,
-    cause: string,
-    fields: EventFields,
-    matched: readonly Element[],
-    desired: readonly [string, string][],
-  ): void => {
-    const wasApplied = state.nodes.size > 0;
-    const removed = new Set<string>();
-    const own = new Set<Element>();
-    for (const reference of state.nodes) {
-      const element = reference.deref();
-      if (element === undefined) continue;
-      own.add(element);
-      revertNode(state.rule.id, element, removed);
-    }
-    state.nodes.clear();
-    for (const element of matched) {
-      if (own.has(element) || !isOrphan(element, state, desired)) continue;
-      for (const [name] of desired) {
-        writeAttribute(element, name, null);
-        removed.add(name);
-      }
-    }
-    if (removed.size > 0) {
+  // while its count is wrong. Everything the rule wrote is taken back; a node
+  // the core never wrote to is left exactly as it is. The cause is reported
+  // once, and again only when it changes.
+  const hold = (state: RuleState, kind: 'skipped' | 'drift', reason: Reason, cause: string, fields: EventFields): void => {
+    const removed = revertRule(state, true);
+    if (removed.length > 0) {
       const count = fields.matchCount === undefined ? {} : { matchCount: fields.matchCount };
-      report(state, 'reverted', { reason, ...count, attrs: ATTRIBUTE_NAMES.filter((name) => removed.has(name)) });
+      report(state, 'reverted', { reason, ...count, attrs: removed });
     }
     if (state.phase !== 'held' || state.cause !== cause) report(state, kind, { reason, ...fields });
     state.phase = 'held';
     state.cause = cause;
-    if (!wasApplied) return;
-    state.flaps += 1;
-    if (state.flaps >= MAX_FLAPS) {
-      report(state, 'skipped', { reason: 'budget' });
-      state.phase = 'disabled';
-    }
   };
 
   // What the patch declares must be true of every match: at apply, and on
   // every later evaluation, because the page goes on changing under it.
-  const misfit = (rule: Rule, matched: readonly Element[]): Misfit | null => {
+  // `shown` collects the controls a literal name is held to that show text
+  // now.
+  const misfit = (state: RuleState, matched: readonly Element[], shown: Element[]): Misfit | null => {
+    const rule = state.rule;
     const patch = rule.patch;
     // The rule says the element is already a control. A name or a state on an
     // element with no role describes nothing.
@@ -566,6 +658,10 @@ export function startCore(options: CoreOptions): Core {
     if (patch.role === undefined && !matched.every((element) => supportsPatchStates(element, patch))) {
       return { kind: 'skipped', cause: 'state' };
     }
+    // A list item is one only inside a list.
+    if (patch.role === 'listitem' && !matched.every((element) => inListContext(element))) {
+      return { kind: 'skipped', cause: 'context' };
+    }
     // A relationship holds only while every element it names exists.
     const dangling = REFERENCE_ATTRIBUTES.filter((name) => {
       const references = patch[name];
@@ -573,12 +669,19 @@ export function startCore(options: CoreOptions): Core {
     });
     if (dangling.length > 0) return { kind: 'drift', cause: `references:${dangling.join(',')}`, attrs: dangling };
     // A literal name was reviewed against the text the control showed then.
+    // It must contain what the control shows now, on the name's own word
+    // boundaries. A control that showed text when the rule named it and shows
+    // none now (emptied, or a lock icon in place of the price) is no longer
+    // the control that was reviewed.
     const label = patch['aria-label'];
-    if (
-      label !== undefined &&
-      !matched.every((element) => nameContainsVisibleText(element, label, patch.role ?? currentRole(element), win))
-    ) {
-      return { kind: 'drift', cause: 'name', attrs: ['aria-label'] };
+    if (label !== undefined) {
+      for (const element of matched) {
+        if (!nameFollowsContent(element, patch.role ?? currentRole(element))) continue;
+        const text = shownText(element, win, label.length);
+        const fits = text !== null && nameContainsShown(label, text) && (text !== '' || !state.hadText.has(element));
+        if (!fits) return { kind: 'drift', cause: 'name', attrs: ['aria-label'] };
+        if (text !== '') shown.push(element);
+      }
     }
     return null;
   };
@@ -598,8 +701,10 @@ export function startCore(options: CoreOptions): Core {
       }
       state.phase = scoped.reason === 'frame' ? 'frame' : 'out';
       state.cause = '';
-      // A history navigation is a new page in the same document.
-      state.flaps = 0;
+      // A history navigation is a new page in the same document: what the
+      // rule took back on leaving is not a flap when it comes back.
+      state.flaps = [];
+      state.reverted = new WeakSet();
       return;
     }
 
@@ -616,36 +721,53 @@ export function startCore(options: CoreOptions): Core {
     const matched = Array.from(found);
     const count = matched.length;
     if (count !== rule.expectedMatches) {
-      hold(state, 'drift', 'count-mismatch', `count:${count}`, { matchCount: count }, matched, desired);
+      hold(state, 'drift', 'count-mismatch', `count:${count}`, { matchCount: count });
       return;
     }
 
     // A node this rule patched earlier that no longer matches is restored.
+    // One that has left the document leaves its slot behind.
     const current = new Set(matched);
-    for (const reference of Array.from(state.nodes)) {
+    const gone: Slot[] = [];
+    for (const [reference, slot] of Array.from(state.nodes)) {
       const element = reference.deref();
-      if (element === undefined) {
-        state.nodes.delete(reference);
-      } else if (!current.has(element)) {
+      if (element !== undefined && current.has(element)) continue;
+      state.nodes.delete(reference);
+      if (element === undefined || !element.isConnected) gone.push(slot);
+      if (element !== undefined) {
         revertNode(rule.id, element, new Set());
-        state.nodes.delete(reference);
+        state.reverted.add(element);
       }
     }
 
+    // Only a patch that names the control can show where a node came from:
+    // a bare role and tabindex is what an author's own fix looks like too.
+    const namesControl =
+      typeof rule.patch['aria-label'] === 'string' || typeof rule.patch['aria-labelledby'] === 'string';
     let conflict = false;
     let gaveUp = false;
-    const adopted = new Set<Element>();
+    const adopted = new Map<Element, Slot>();
     for (const element of matched) {
       const record = recordFor(element, rule.id);
-      if (record === undefined) {
+      // Not even a reviewed override writes over a real control.
+      if (rule.override && isNativeControl(element)) {
+        conflict = true;
+      } else if (record === undefined) {
         if (ownedByAnotherRule(element, rule.id, desired)) {
           disable(state, 'schema');
           return;
         }
-        // A copy of a patched node is taken over, not mistaken for the
-        // author's work: its attributes are the core's own.
-        if (isOrphan(element, state, desired)) adopted.add(element);
-        else if (!rule.override && hasAuthorSemantics(element, rule.patch)) conflict = true;
+        if (carriesPatch(element, rule, desired)) {
+          // A copy the page made of a patched node, put where that node was
+          // after it left, is taken over: its attributes are the core's own.
+          // Anything else that already carries the whole patch is the
+          // author's.
+          const slot = namesControl ? takeSlot(element, gone) : null;
+          if (slot !== null) adopted.set(element, slot);
+          else conflict = true;
+        } else if (!rule.override && hasAuthorSemantics(element, rule.patch, sameAsPatch(element, desired))) {
+          conflict = true;
+        }
       } else {
         let lost = false;
         for (const [name, written] of record.attrs) {
@@ -654,42 +776,75 @@ export function startCore(options: CoreOptions): Core {
           if (now !== null && !rule.override) conflict = true;
           lost = true;
         }
+        // An attribute the author had set to the patch's value is the
+        // author's: when it changes, the rule steps back.
+        for (const [name, wanted] of desired) {
+          if (record.kept.has(name) && element.getAttribute(name) !== wanted) conflict = true;
+        }
         if (lost && record.restores >= MAX_RESTORES) gaveUp = true;
       }
       if (conflict || gaveUp) break;
     }
     if (conflict || gaveUp) {
-      hold(state, 'skipped', 'author-semantics', 'author', { matchCount: count }, matched, desired);
+      hold(state, 'skipped', 'author-semantics', 'author', { matchCount: count });
       if (gaveUp) state.phase = 'disabled';
       return;
     }
 
-    const unfit = misfit(rule, matched);
+    const shown: Element[] = [];
+    const unfit = misfit(state, matched, shown);
     if (unfit !== null) {
       const fields = unfit.attrs === undefined ? { matchCount: count } : { matchCount: count, attrs: unfit.attrs };
-      hold(state, unfit.kind, 'schema', unfit.cause, fields, matched, desired);
+      hold(state, unfit.kind, 'schema', unfit.cause, fields);
       return;
+    }
+
+    // The same node taken back and patched again is a flap. Five within the
+    // window stop the rule for the document.
+    if (matched.some((element) => recordFor(element, rule.id) === undefined && state.reverted.has(element))) {
+      const now = clock.now();
+      state.flaps = state.flaps.filter((at) => now - at < FLAP_WINDOW_MS);
+      state.flaps.push(now);
+      if (state.flaps.length >= MAX_FLAPS) {
+        stopForBudget(state);
+        return;
+      }
     }
 
     const reported = new Set<string>();
     let wrote = false;
     for (const element of matched) {
       let record = recordFor(element, rule.id);
+      const fresh = record === undefined;
       if (record === undefined) {
-        record = { attrs: new Map(), keys: false, restores: 0 };
+        record = { attrs: new Map(), kept: new Set(), keys: false, restores: 0 };
         let byRule = records.get(element);
         if (byRule === undefined) {
           byRule = new Map();
           records.set(element, byRule);
         }
         byRule.set(rule.id, record);
-        state.nodes.add(new WeakRef(element));
+        const parent = element.parentNode;
+        state.nodes.set(new WeakRef(element), {
+          localName: element.localName,
+          kept: record.kept,
+          namespace: element.namespaceURI,
+          parent: parent === null ? null : new WeakRef(parent),
+        });
       }
       let restored = false;
       for (const [name, wanted] of desired) {
+        if (record.kept.has(name)) continue;
         const now = element.getAttribute(name);
         const written = record.attrs.get(name);
         if (written === undefined) {
+          // The author's own attribute with the patch's value is left to the
+          // author: not written, not restored, not removed on revert.
+          const slot = adopted.get(element);
+          if (fresh && now === wanted && (slot === undefined || slot.kept.has(name))) {
+            record.kept.add(name);
+            continue;
+          }
           // What an adopted copy carries was never the author's, so there is
           // nothing to put back when the rule is reverted.
           record.attrs.set(name, { prior: adopted.has(element) ? null : now, current: wanted });
@@ -747,7 +902,7 @@ export function startCore(options: CoreOptions): Core {
     }
     state.phase = 'applied';
     state.cause = '';
-    state.everApplied = true;
+    for (const element of shown) state.hadText.add(element);
   };
 
   const scheduleFromMutation = (): void => {
@@ -787,6 +942,14 @@ export function startCore(options: CoreOptions): Core {
       } catch {
         try {
           disable(state, 'schema');
+        } catch {
+          state.phase = 'disabled';
+        }
+      }
+      // A rule that can no longer report what it does stops doing it.
+      if (state.exhausted && state.phase !== 'disabled') {
+        try {
+          stopForBudget(state);
         } catch {
           state.phase = 'disabled';
         }

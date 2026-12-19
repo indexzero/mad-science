@@ -431,16 +431,16 @@ export function ownDigest(bytes) {
 // tied to the same packaged bytes.
 //
 // The bootstrap file pins that hash as `eventHash`, and the core build
-// records it in build.json beside the bundles. Neither is taken on trust.
-// The bootstrap's value must be the digest the packaged file carries of
-// itself, or, for a file that carries none, the SHA-256 of the file. When the
-// record is there it must list every packaged script, each of its values
-// must pass the same test, and it must say what the bootstrap file says: two
-// sources, one value. When there is no record and the bootstrap file pins
-// nothing, the digest the file carries is used as it stands, and a file that
-// carries none has no known event hash (null): the build still packages it,
-// the worker accepts no hash for it, and the popup says the hash is not
-// known.
+// records it in build.json beside the bundles. Neither is taken on trust:
+// each must be the digest the packaged file carries of itself. A file can
+// never report its own SHA-256, so a file that carries no digest has no event
+// hash, and a value pinned or recorded for it is refused. When the record is
+// there it must list every packaged script, and it must say what the
+// bootstrap file says: two sources, one value. When there is no record and
+// the bootstrap file pins nothing, the digest the file carries is used as it
+// stands, and a file that carries none has no known event hash (null): the
+// build still packages it, the worker accepts no hash for it, and the popup
+// says the hash is not known.
 async function readEventHashes(coreDist, userscripts, files) {
   const hashes = new Map();
   if (userscripts.length === 0) return hashes;
@@ -470,10 +470,10 @@ async function readEventHashes(coreDist, userscripts, files) {
           `but ${relative} carries the digest ${carried}; reassemble the bootstrap file`,
       );
     }
-    if (pinned !== null && carried === null && pinned !== script.hash) {
+    if (pinned !== null && carried === null) {
       fail(
         `the bootstrap file pins ${pinned} as the hash user script "${script.id}" reports in its events, ` +
-          `but ${relative} carries no digest of its own and that is not its SHA-256 either; reassemble the bootstrap file`,
+          `but ${relative} carries no digest of its own, so it reports none; reassemble the bootstrap file`,
       );
     }
     if (recorded === null) {
@@ -493,10 +493,10 @@ async function readEventHashes(coreDist, userscripts, files) {
           `but ${relative} carries the digest ${carried}; rebuild core/`,
       );
     }
-    if (carried === null && eventHash !== script.hash) {
+    if (carried === null) {
       fail(
         `${recordFile} records ${eventHash} as the hash user script "${script.id}" reports in its events, ` +
-          `but ${relative} carries no digest of its own and that is not its SHA-256 either; rebuild core/`,
+          `but ${relative} carries no digest of its own, so it reports none; rebuild core/`,
       );
     }
     if (pinned !== null && pinned !== eventHash) {

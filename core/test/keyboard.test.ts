@@ -14,7 +14,8 @@ type Keys = {
   log: Recorder;
   clicks: () => number;
   // Dispatches one key event and returns it. The core decides what a key does
-  // in a task of its own; `decide` runs that task.
+  // in a task of its own, Enter at the latest 100 ms after its keydown;
+  // `decide` lets that time pass.
   key: (type: 'keydown' | 'keyup', key: string, init?: KeyboardEventInit, on?: Element) => KeyboardEvent;
   decide: () => void;
   settle: () => Promise<void>;
@@ -60,7 +61,7 @@ async function repaired(
       on.dispatchEvent(event);
       return event;
     },
-    decide: () => clock.advance(0),
+    decide: () => clock.advance(100),
     async settle() {
       await flush();
       clock.advance(60);
@@ -267,7 +268,7 @@ test('keyboard: a page handler that answers from a timer of its own is not doubl
   });
   startCore({ window: dom.window, host: recorder().host(compile(oddsRule())), adapter: 'wkwebview', build: BUILD, allowlist: ALLOWED, clock });
   cell.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  clock.advance(0);
+  clock.advance(100);
   assert.equal(count, 1);
 });
 
@@ -333,12 +334,13 @@ test('keyboard: Space released on another element, or after blur, leaves nothing
   key('keyup', ' ');
   decide();
   assert.equal(clicks(), 0, 'blur disarms');
-  // Any other key coming up ends the press too.
+  // D-011 N1: another key coming up between Space down and Space up, as when
+  // Tab is released after Space went down, does not disarm the press.
   key('keydown', ' ');
-  key('keyup', 'a');
+  key('keyup', 'Tab');
   key('keyup', ' ');
   decide();
-  assert.equal(clicks(), 0, 'another keyup disarms');
+  assert.equal(clicks(), 1, 'a rolled key does not cost the press');
 });
 
 // N1. A key typed in a field inside the patched element's shadow root is
@@ -396,44 +398,33 @@ test('keyboard: a native control is never made to answer a key it already answer
   plain.decide();
   assert.equal(plain.clicks(), 0);
 
-  // Even a reviewed override, which does write the attributes, synthesizes no
-  // click on an element that is already keyboard operable.
+  // D-011 M5: not even a reviewed override is applied to a native control.
+  // The page has a real control there, so the rule is skipped and nothing is
+  // written or answered.
   for (const markup of [
     '<button data-testid="odds-home"></button>',
     '<input type="button" data-testid="odds-home">',
     '<details><summary data-testid="odds-home"></summary></details>',
+    '<a href="/slip" data-testid="odds-home"></a>',
+    '<select data-testid="odds-home"><option>a</option></select>',
+    '<textarea data-testid="odds-home"></textarea>',
   ]) {
     const rule = oddsRule({ override: true, overrideReviewed: 'Reviewed for the listener test.' });
-    const { log, cell, clicks, key, decide } = await repaired(markup, rule);
-    assert.deepEqual(log.kinds(), ['ready', 'applied'], markup);
-    assert.equal(cell.getAttribute('aria-label'), 'Home win, 2.10', markup);
+    const { log, doc, clicks, key, decide } = await repaired(markup, rule, (_doc, cell) => {
+      // Keep jsdom from following a link when it is clicked.
+      cell.addEventListener('click', (event) => event.preventDefault());
+    });
+    const before = doc.documentElement.outerHTML;
+    assert.deepEqual(log.kinds(), ['ready', 'skipped'], markup);
+    assert.equal(log.events[1].reason, 'author-semantics', markup);
     const down = key('keydown', ' ');
     key('keyup', ' ');
     key('keydown', 'Enter');
     decide();
     assert.equal(clicks(), 0, `${markup}: the core synthesized no click`);
     assert.equal(down.defaultPrevented, false, `${markup}: the key is left to the element`);
+    assert.equal(doc.documentElement.outerHTML, before, `${markup}: nothing was written`);
   }
-});
-
-// N1. A native link announced as a button under an override answered Enter,
-// which is the link's own, and ignored Space, which every button answers.
-test('keyboard: a native link overridden to a button is given Space, and Enter stays the link’s', async () => {
-  const rule = oddsRule({ override: true, overrideReviewed: 'Reviewed: this link acts in place.' });
-  const { log, cell, clicks, key, decide } = await repaired('<a href="/slip" data-testid="odds-home"></a>', rule, (_doc, link) => {
-    // Keep jsdom from following the link when it is clicked.
-    link.addEventListener('click', (event) => event.preventDefault());
-  });
-  assert.deepEqual(log.kinds(), ['ready', 'applied']);
-  assert.equal(cell.getAttribute('role'), 'button');
-  key('keydown', 'Enter');
-  decide();
-  assert.equal(clicks(), 0, 'the core adds no Enter activation to a link');
-  const down = key('keydown', ' ');
-  key('keyup', ' ');
-  decide();
-  assert.equal(clicks(), 1, 'Space activates it, as it does a button');
-  assert.equal(down.defaultPrevented, true);
 });
 
 // M5. A link is activated by Enter alone.
@@ -521,4 +512,117 @@ test('keyboard: a reverted rule answers no key, and a key in flight when it reve
   decide();
   assert.equal(clicks(), 0);
   assert.equal(down.defaultPrevented, false);
+});
+
+// D-011 N1. A control that is gone, disabled, hidden, or not taking pointer
+// events is not activated by the core.
+test('keyboard: no activation for a node that is detached, disabled, not displayed, or takes no pointer events', async () => {
+  const cases: [string, (doc: Document, cell: HTMLElement) => void, string?][] = [
+    ['detached', (_doc, cell) => cell.remove()],
+    ['aria-disabled', (_doc, cell) => cell.setAttribute('aria-disabled', 'true')],
+    ['display none', (_doc, cell) => cell.setAttribute('style', 'display: none')],
+    ['inside a hidden parent', (doc) => (doc.querySelector('main') as Element).setAttribute('hidden', '')],
+    ['pointer-events none', (_doc, cell) => cell.setAttribute('style', 'pointer-events: none')],
+    ['pointer-events none on an ancestor', (doc) => (doc.querySelector('main') as Element).setAttribute('style', 'pointer-events: none')],
+  ];
+  for (const [label, disable] of cases) {
+    const { clicks, key, decide, doc, cell } = await repaired(`<main>${CELL}</main>`);
+    assert.equal(cell.getAttribute('role'), 'button', label);
+    // The press starts on a working control; by the time it is decided the
+    // page has taken the control away.
+    key('keydown', 'Enter');
+    disable(doc, cell);
+    decide();
+    key('keydown', ' ');
+    key('keyup', ' ');
+    disable(doc, cell);
+    decide();
+    assert.equal(clicks(), 0, label);
+  }
+});
+
+test('keyboard: a key whose target is a native control inside the repaired element is not the element’s', async () => {
+  const { clicks, key, decide, cell, doc } = await repaired();
+  cell.innerHTML = '<button id="nested">2.10</button>';
+  const nested = doc.getElementById('nested') as Element;
+  key('keydown', 'Enter', {}, nested);
+  key('keyup', 'Enter', {}, nested);
+  key('keydown', ' ', {}, nested);
+  key('keyup', ' ', {}, nested);
+  decide();
+  assert.equal(clicks(), 0);
+});
+
+test('keyboard: Enter is decided at its keyup, or 100 ms after its keydown, whichever is first', async () => {
+  const { clicks, key, decide } = await repaired();
+  key('keydown', 'Enter');
+  key('keyup', 'Enter');
+  decide();
+  assert.equal(clicks(), 1, 'decided at the keyup');
+  key('keydown', 'Enter');
+  decide();
+  assert.equal(clicks(), 2, 'decided 100 ms after the keydown with no keyup');
+  key('keyup', 'Enter');
+  decide();
+  assert.equal(clicks(), 2, 'the late keyup adds nothing');
+});
+
+test('keyboard: a page that clicks on the Enter keyup, or from a short timer, is not doubled', async () => {
+  // KB: the page clicks at the keyup.
+  const onKeyup = (doc: Document): void => {
+    doc.addEventListener('keyup', (event: any) => {
+      if (event.key === 'Enter') event.target.click();
+    });
+  };
+  const kb = await repaired(CELL, oddsRule(), onKeyup);
+  kb.key('keydown', 'Enter');
+  kb.key('keyup', 'Enter');
+  kb.decide();
+  assert.equal(kb.clicks(), 1);
+
+  // KC: the page clicks from a 16 ms timer set at the keydown.
+  const dom = await page(CELL);
+  const doc = dom.window.document;
+  const cell = doc.querySelector('[data-testid="odds-home"]') as HTMLElement;
+  const clock = new FakeClock();
+  let count = 0;
+  cell.addEventListener('click', () => {
+    count += 1;
+  });
+  doc.addEventListener('keydown', (event: any) => {
+    if (event.key === 'Enter') clock.setTimeout(() => event.target.click(), 16);
+  });
+  startCore({ window: dom.window, host: recorder().host(compile(oddsRule())), adapter: 'wkwebview', build: BUILD, allowlist: ALLOWED, clock });
+  cell.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  clock.advance(100);
+  assert.equal(count, 1);
+});
+
+test('keyboard: a cancelled Enter keyup is no press, and a copy of the keydown is not a second one', async () => {
+  const cancelling = (doc: Document): void => {
+    doc.addEventListener('keyup', (event) => {
+      if ((event as KeyboardEvent).key === 'Enter') event.preventDefault();
+    });
+  };
+  const cancelled = await repaired(CELL, oddsRule(), cancelling);
+  cancelled.key('keydown', 'Enter');
+  cancelled.key('keyup', 'Enter');
+  cancelled.decide();
+  assert.equal(cancelled.clicks(), 0);
+
+  // KD: the page dispatches a copy of the keydown on the control.
+  const copying = (doc: Document, cell: HTMLElement): void => {
+    let copying = false;
+    cell.addEventListener('keydown', (event) => {
+      if (copying || (event as KeyboardEvent).key !== 'Enter') return;
+      copying = true;
+      cell.dispatchEvent(new (doc.defaultView as any).KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      copying = false;
+    });
+  };
+  const copied = await repaired(CELL, oddsRule(), copying);
+  copied.key('keydown', 'Enter');
+  copied.key('keyup', 'Enter');
+  copied.decide();
+  assert.equal(copied.clicks(), 1);
 });

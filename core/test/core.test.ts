@@ -148,7 +148,7 @@ test('core: drift after apply reverts every attribute and listener, and reports'
   assert.equal(log.events[3].matchCount, 2);
 
   first.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  clock.advance(0);
+  clock.advance(100);
   assert.equal(clicks, 0, 'the control no longer answers the keyboard');
 
   // When the count comes back, the rule applies again.
@@ -157,7 +157,7 @@ test('core: drift after apply reverts every attribute and listener, and reports'
   assert.equal(first.getAttribute('role'), 'button');
   assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied']);
   first.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  clock.advance(0);
+  clock.advance(100);
   assert.equal(clicks, 1);
 
   // And taking it all back leaves the original markup.
@@ -186,7 +186,7 @@ test('core: a changing wrong count is reported once per count', async () => {
 const AUTHOR_CASES: [string, string, Record<string, unknown>][] = [
   ['an explicit role', '<div data-testid="odds-home" role="link">2.10</div>', {}],
   ['an existing aria-label', '<div data-testid="odds-home" aria-label="Home">2.10</div>', {}],
-  ['an existing tabindex', '<div data-testid="odds-home" tabindex="0">2.10</div>', {}],
+  ['an existing tabindex of another value', '<div data-testid="odds-home" tabindex="-1">2.10</div>', {}],
   ['a native button', '<button data-testid="odds-home">2.10</button>', {}],
   ['a native link', '<a href="/x" data-testid="odds-home">2.10</a>', {}],
   ['a native input', '<input data-testid="odds-home">', { patch: { role: 'button' } }],
@@ -260,6 +260,7 @@ const ABSENT_CASES: [string, string, Record<string, unknown>][] = [
   ['an empty role attribute', '<div data-testid="odds-home" role="">2.10</div>', {}],
   ['a blank aria-label', '<div data-testid="odds-home" aria-label="  ">2.10</div>', {}],
   ['text in an element with no role', '<div data-testid="odds-home">2.10</div>', {}],
+  ['a tabindex the author already set to the patch value', '<div data-testid="odds-home" tabindex="0">2.10</div>', {}],
   [
     'an aria-labelledby that resolves to nothing',
     '<div data-testid="odds-home" aria-labelledby="missing">2.10</div>',
@@ -815,6 +816,7 @@ test('core: a host whose report throws does not stop the core', async () => {
 
 function press(win: any, element: Element, clock: FakeClock): void {
   element.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  element.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
   clock.advance(0);
 }
 
@@ -854,31 +856,106 @@ test('core: a patched node the page parses again is taken over, not called the a
   assert.equal(doc.documentElement.outerHTML, before);
 });
 
-test('core: a clone left beside the original is stripped, and adopted once it is the only match', async () => {
+// D-011 M4. The core never removes an attribute from a node it did not write
+// to: a second node beside a recorded one is a count mismatch like any other.
+test('core: a node beside the original that carries the patch is left exactly as it is', async () => {
   const dom = await page(`<div id="wrap">${CELL}</div><div id="other"></div>`);
   const doc = dom.window.document;
-  const { log, clock, settle } = run(dom.window, compile(oddsRule()));
+  const { log, settle } = run(dom.window, compile(oddsRule()));
   const original = target(doc);
   const copy = original.cloneNode(true) as Element;
   target(doc, '#other').append(copy);
   await settle();
-  // Two matches: the rule cannot hold, and neither node keeps a button role
-  // that nothing answers for.
-  assert.deepEqual(attributes(original), { 'data-testid': 'odds-home' });
-  assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home' });
+  assert.deepEqual(attributes(original), { 'data-testid': 'odds-home' }, 'the recorded node is reverted');
+  assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home', ...PATCHED }, 'the other node is not the core’s');
   assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift']);
   assert.deepEqual(log.events[2].attrs, ['role', 'aria-label', 'tabindex']);
 
+  // Once it is the only match it replaced nothing the rule holds: it is the
+  // author's, and it is still left alone.
   original.remove();
   await settle();
   assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home', ...PATCHED });
-  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'applied']);
-  let clicks = 0;
-  copy.addEventListener('click', () => {
-    clicks += 1;
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift', 'skipped']);
+  assert.equal(log.events[4].reason, 'author-semantics');
+});
+
+test('core: an author’s control that replaces a patched node with a bare role and tabindex is not taken over', async () => {
+  // The D-011 M4 input: the patch names nothing, so a node that carries it
+  // proves nothing about where it came from.
+  const bare = { patch: { role: 'button', tabindex: '0', keyboardActivation: true } };
+  const dom = await page(`<main id="m"><div data-testid="odds-home">2.10</div></main>`);
+  const doc = dom.window.document;
+  const { log, clock, settle } = run(dom.window, compile(oddsRule(bare)), { maxEvaluationsPerSecond: 1000 });
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  target(doc, '#m').innerHTML = '<div data-testid="odds-home" role="button" tabindex="0">2.10</div>';
+  const author = target(doc);
+  let adds = 0;
+  author.addEventListener('click', () => {
+    adds += 1;
   });
-  press(dom.window, copy, clock);
-  assert.equal(clicks, 1);
+  author.addEventListener('keydown', (event: any) => {
+    if (event.key === 'Enter') adds += 1;
+  });
+  await settle();
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'skipped']);
+  assert.equal(log.events[2].reason, 'author-semantics');
+  press(dom.window, author, clock);
+  clock.advance(100);
+  assert.equal(adds, 1, 'the author’s own Enter, and no second activation');
+
+  // Leaving scope takes nothing from the author's control.
+  dom.window.history.pushState({}, '', '/elsewhere.html');
+  dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  assert.deepEqual(attributes(author), { 'data-testid': 'odds-home', role: 'button', tabindex: '0' });
+});
+
+test('core: a copy is taken over only in the place of a patched node that left, as the same element under the same parent', async () => {
+  const cases: [string, (doc: Document, original: Element) => Element][] = [
+    [
+      'under another parent',
+      (doc, original) => {
+        const copy = original.cloneNode(true) as Element;
+        original.remove();
+        target(doc, '#other').append(copy);
+        return copy;
+      },
+    ],
+    [
+      'as another element',
+      (doc, original) => {
+        const copy = doc.createElement('span');
+        for (const attribute of Array.from(original.attributes)) copy.setAttribute(attribute.name, attribute.value);
+        copy.textContent = '2.10';
+        original.replaceWith(copy);
+        return copy;
+      },
+    ],
+  ];
+  for (const [label, swap] of cases) {
+    const dom = await page(`<div id="wrap">${CELL}</div><div id="other"></div>`);
+    const doc = dom.window.document;
+    const { log, settle } = run(dom.window, compile(oddsRule()));
+    const copy = swap(doc, target(doc));
+    await settle();
+    assert.deepEqual(log.kinds(), ['ready', 'applied', 'skipped'], label);
+    assert.equal(log.events[2].reason, 'author-semantics', label);
+    assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home', ...PATCHED }, label);
+  }
+});
+
+test('core: a copy taken over is reverted like a node the core patched', async () => {
+  const dom = await page(`<div id="wrap">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const copy = target(doc).cloneNode(true) as Element;
+  target(doc).replaceWith(copy);
+  await settle();
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'applied']);
+  dom.window.history.pushState({}, '', '/elsewhere.html');
+  dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home' });
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'applied', 'reverted']);
 });
 
 test('core: a clone that is the only match is adopted, with a bound state as it stood when copied', async () => {
@@ -1396,4 +1473,245 @@ test('core: where the Navigation API exists, pushState is seen with no change to
   assert.equal(target(win.document).getAttribute('role'), null);
   assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted']);
   assert.deepEqual([log.events[2].reason, log.events[2].path], ['out-of-scope', '/odds-cell.html']);
+});
+
+// D-011 M2. A literal name outlived the text it described when the text
+// shrank to a piece of itself, or went away.
+test('core: a price that shrinks to a piece of itself or disappears takes the literal name back', async () => {
+  const changes: [string, (cell: Element) => void][] = [
+    ['2.10 to "2.1"', (cell) => ((cell.firstChild as Text).data = '2.1')],
+    ['2.10 to "10"', (cell) => ((cell.firstChild as Text).data = '10')],
+    ['2.10 to ""', (cell) => ((cell.firstChild as Text).data = '')],
+    ['the price replaced by a lock icon', (cell) => (cell.innerHTML = '<svg class="lock" aria-hidden="true"></svg>')],
+    ['the price replaced by a glyph', (cell) => (cell.textContent = '—')],
+  ];
+  for (const [label, change] of changes) {
+    const dom = await page(`<main id="m">${CELL}</main>`);
+    const doc = dom.window.document;
+    const { log, settle } = run(dom.window, compile(oddsRule()));
+    const cell = target(doc);
+    change(cell);
+    await settle();
+    assert.equal(cell.getAttribute('aria-label'), null, label);
+    assert.deepEqual(log.kinds(), ['ready', 'applied', 'reverted', 'drift'], label);
+    assert.deepEqual([log.events[3].reason, log.events[3].attrs], ['schema', ['aria-label']], label);
+    // The price comes back, and so does the name.
+    cell.textContent = '2.10';
+    await settle();
+    assert.equal(cell.getAttribute('aria-label'), 'Home win, 2.10', label);
+  }
+});
+
+test('core: a name must hold the visible text on its own word boundaries', async () => {
+  const cases: [string, string, string, boolean][] = [
+    ['a piece of the last word', '2.1', 'Home win, 2.10', false],
+    ['the tail of a word', '10', 'Home win, 2.10', false],
+    ['a word with its punctuation left out', 'Home win', 'Home win, 2.10', true],
+    ['a whole word', '<b>2.10</b>', 'Home win, 2.10', true],
+    ['a word split across two inline elements', '<b>Har</b><i>bor</i>', 'Harbor City, 2.10', true],
+    ['a close glyph under a name', '×', 'Close offer', true],
+    ['a disclosure arrow after the words', 'Markets ▾', 'Markets', true],
+    ['an arrow glued to a word', 'Markets▾', 'Markets', false],
+    ['an image alternative', '<img alt="Deposit" src="data:,">', 'Home win, 2.10', false],
+    ['an image alternative in the name', '<img alt="Boosted" src="data:,"> 2.10', 'Boosted 2.10', true],
+    ['a child with a label of its own', '<svg role="img" aria-label="Odds dropping"></svg>', 'Home win, 2.10', false],
+    ['a hidden child', '2.10<span style="display: none">Suspended</span>', 'Home win, 2.10', true],
+  ];
+  for (const [label, inner, name, fits] of cases) {
+    const dom = await page(`<div data-testid="odds-home">${inner}</div>`);
+    const { log } = run(dom.window, compile(oddsRule({ patch: { role: 'button', 'aria-label': name, tabindex: '0' } })));
+    assert.deepEqual(log.kinds(), ['ready', fits ? 'applied' : 'drift'], label);
+  }
+});
+
+// D-011 M3. Five ordinary re-renders used to stop a truthful rule for the
+// document, and after 256 events a real drift was acted on and not reported.
+test('core: a control the page re-renders as a new node, however often, is repaired every time', async () => {
+  const bare = { patch: { role: 'button', tabindex: '0', keyboardActivation: true } };
+  const dom = await page('<main id="m"><div data-testid="odds-home">2.10</div></main>');
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule(bare)), { maxEvaluationsPerSecond: 1000 });
+  for (let render = 0; render < 12; render += 1) {
+    target(doc, '#m').innerHTML = '<p>Loading</p>';
+    await settle();
+    target(doc, '#m').innerHTML = '<div data-testid="odds-home">2.10</div>';
+    await settle();
+  }
+  assert.equal(target(doc).getAttribute('role'), 'button', 'the newest node is repaired');
+  assert.equal(log.events.filter((event) => event.reason === 'budget').length, 0);
+});
+
+test('core: the same node flapping is counted in a ten-second window', async () => {
+  const dom = await page(`<div id="list">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, clock, settle } = run(dom.window, compile(oddsRule()));
+  const list = target(doc, '#list');
+  const extra = doc.createElement('div');
+  extra.setAttribute('data-testid', 'odds-home');
+  // Twelve flaps, three seconds apart: never five within ten seconds.
+  for (let round = 0; round < 12; round += 1) {
+    list.append(extra);
+    await settle();
+    extra.remove();
+    await settle();
+    clock.advance(3000);
+  }
+  assert.equal(target(doc).getAttribute('role'), 'button');
+  assert.equal(log.events.filter((event) => event.reason === 'budget').length, 0);
+  assert.equal(log.of('applied').length, 13);
+});
+
+test('core: past the cap on applied events, a drift is still reported and acted on', async () => {
+  const dom = await page(`<div id="slot">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()), { maxEvaluationsPerSecond: 1000 });
+  const slot = target(doc, '#slot');
+  for (let render = 0; render < 260; render += 1) {
+    slot.innerHTML = CELL;
+    await settle();
+  }
+  assert.equal(log.of('applied').length, 256);
+  const quiet = log.events.length;
+  const second = doc.createElement('div');
+  second.setAttribute('data-testid', 'odds-home');
+  slot.append(second);
+  await settle();
+  assert.deepEqual(log.events.slice(quiet).map((event) => [event.kind, event.reason]), [
+    ['reverted', 'count-mismatch'],
+    ['drift', 'count-mismatch'],
+  ]);
+  assert.equal(target(doc).getAttribute('role'), null);
+});
+
+test('core: at the cap on other events the rule is stopped and taken back, with one final budget event', async () => {
+  const dom = await page(`<div id="list">${CELL}</div>`);
+  const doc = dom.window.document;
+  const { log, clock, settle } = run(dom.window, compile(oddsRule()), { maxEvaluationsPerSecond: 1000 });
+  const list = target(doc, '#list');
+  // A second match that comes and goes, slowly enough never to be a flap.
+  for (let round = 0; round < 200; round += 1) {
+    const extra = doc.createElement('div');
+    extra.setAttribute('data-testid', 'odds-home');
+    list.append(extra);
+    await settle();
+    extra.remove();
+    await settle();
+    clock.advance(3000);
+  }
+  const mine = log.events.filter((event) => event.ruleId === 'fixture-odds-cell');
+  const others = mine.filter((event) => event.kind !== 'applied');
+  assert.equal(others.length, 257, '256 events, then one that says the rule stopped');
+  const last = mine.at(-1) as (typeof mine)[number];
+  assert.deepEqual([last.kind, last.reason], ['skipped', 'budget']);
+  assert.equal(mine.filter((event) => event.reason === 'budget').length, 1);
+  assert.equal(target(doc).getAttribute('role'), null, 'nothing is left applied');
+  const after = log.events.length;
+  list.append(doc.createElement('p'));
+  await settle();
+  assert.equal(log.events.length, after, 'and the rule is quiet');
+});
+
+// D-011 M5. A control the author made focusable needed `override`, and the
+// override then wrote over a later author fix.
+test('core: a tabindex the author set to the patch value is repaired around, and never touched', async () => {
+  const dom = await page('<div id="wrap"><div data-testid="odds-home" tabindex="0">2.10</div></div>');
+  const doc = dom.window.document;
+  const before = doc.documentElement.outerHTML;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  const cell = target(doc);
+  assert.deepEqual(attributes(cell), { 'data-testid': 'odds-home', ...PATCHED });
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  assert.deepEqual(log.events[1].attrs, ['role', 'aria-label'], 'the author’s tabindex was not written');
+
+  // A revert leaves the author's attribute where it was.
+  const extra = doc.createElement('div');
+  extra.setAttribute('data-testid', 'odds-home');
+  target(doc, '#wrap').append(extra);
+  await settle();
+  extra.remove();
+  assert.equal(doc.documentElement.outerHTML, before);
+  await settle();
+  assert.equal(cell.getAttribute('role'), 'button');
+
+  // The author takes the control out of the tab order: that is the author's
+  // to do, and the rule steps back rather than restore it.
+  cell.setAttribute('tabindex', '-1');
+  await settle();
+  assert.deepEqual(attributes(cell), { 'data-testid': 'odds-home', tabindex: '-1' });
+  assert.equal(log.events.at(-1)?.reason, 'author-semantics');
+});
+
+test('core: a reviewed override never applies to a native control the site ships later', async () => {
+  const rule = oddsRule({ override: true, overrideReviewed: 'Reviewed: the cell carries the author tabindex.' });
+  const dom = await page('<div id="slot"><div data-testid="odds-home" tabindex="0">2.10</div></div>');
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(rule));
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+  target(doc, '#slot').innerHTML = '<button data-testid="odds-home" aria-label="Harbor City to win, 2.10">2.10</button>';
+  await settle();
+  assert.deepEqual(attributes(target(doc)), { 'data-testid': 'odds-home', 'aria-label': 'Harbor City to win, 2.10' });
+  assert.deepEqual(log.kinds().slice(2), ['skipped']);
+  assert.equal(log.events[2].reason, 'author-semantics');
+});
+
+test('core: the author’s own role and name equal to the patch keep the keyboard the author’s', async () => {
+  // author-correct.html: role, name, and tabindex as the rule has them, plus
+  // one attribute the author did not set.
+  const dom = await page('<div data-testid="odds-home" role="button" tabindex="0" aria-label="Home win, 2.10">2.10</div><p id="match-title">M</p>');
+  const before = dom.window.document.documentElement.outerHTML;
+  const rule = oddsRule({ patch: { ...PATCHED, 'aria-describedby': 'match-title', keyboardActivation: true } });
+  const { log } = run(dom.window, compile(rule));
+  assert.deepEqual(log.kinds(), ['ready', 'skipped']);
+  assert.equal(log.events[1].reason, 'author-semantics');
+  assert.equal(dom.window.document.documentElement.outerHTML, before);
+  // Without keyboard activation the equal attributes are no conflict.
+  const named = await page('<div data-testid="odds-home" role="button" tabindex="0">2.10</div><p id="match-title">M</p>');
+  const plain = run(named.window, compile(oddsRule({ patch: { role: 'button', 'aria-describedby': 'match-title' } })));
+  assert.deepEqual(plain.log.kinds(), ['ready', 'applied']);
+  assert.deepEqual(plain.log.events[1].attrs, ['aria-describedby']);
+});
+
+// D-011 N3. targetHasNativeRole was met by role="none", role="presentation",
+// and a token that is no role; a list item needed no list.
+test('core: targetHasNativeRole is not met by none, presentation, generic, or a token that is no role', async () => {
+  for (const role of ['none', 'presentation', 'generic', 'price-cell']) {
+    const dom = await page(`<div data-testid="odds-home" role="${role}"><svg aria-hidden="true"></svg></div>`);
+    const rule = oddsRule({ patch: { 'aria-label': 'Remove Home win' }, targetHasNativeRole: true });
+    const { log } = run(dom.window, compile(rule));
+    assert.deepEqual([log.kinds(), log.events[1].reason], [['ready', 'skipped'], 'schema'], role);
+  }
+  // A fallback list is read as one: the first token that is a role counts.
+  const dom = await page('<div data-testid="odds-home" role="price-cell button"><svg aria-hidden="true"></svg></div>');
+  const { log } = run(dom.window, compile(oddsRule({ patch: { 'aria-label': 'Remove Home win' }, targetHasNativeRole: true })));
+  assert.deepEqual(log.kinds(), ['ready', 'applied']);
+});
+
+test('core: a list item is given its role only inside a list', async () => {
+  const rule = oddsRule({ selector: '.leg', patch: { role: 'listitem' } });
+  const loose = await page('<div><div class="leg">Leg 1</div></div>');
+  const refused = run(loose.window, compile(rule));
+  assert.deepEqual([refused.log.kinds(), refused.log.events[1].reason], [['ready', 'skipped'], 'schema']);
+  for (const markup of ['<ul><div class="leg">Leg 1</div></ul>', '<div role="list"><div class="leg">Leg 1</div></div>']) {
+    const dom = await page(markup);
+    const { log } = run(dom.window, compile(rule));
+    assert.deepEqual(log.kinds(), ['ready', 'applied'], markup);
+  }
+});
+
+test('core: a copy of a node whose tabindex was the author’s keeps that tabindex as the author’s', async () => {
+  const dom = await page('<div id="wrap"><div data-testid="odds-home" tabindex="0">2.10</div></div>');
+  const doc = dom.window.document;
+  const { log, settle } = run(dom.window, compile(oddsRule()));
+  assert.deepEqual(log.events[1].attrs, ['role', 'aria-label']);
+  const wrap = target(doc, '#wrap');
+  // eslint-disable-next-line no-self-assign
+  wrap.innerHTML = wrap.innerHTML;
+  await settle();
+  const copy = target(doc);
+  assert.deepEqual(log.kinds(), ['ready', 'applied', 'applied'], 'the copy is taken over');
+  assert.deepEqual(log.events[2].attrs, ['role', 'aria-label'], 'only what the core wrote is the core’s on the copy');
+  dom.window.history.pushState({}, '', '/elsewhere.html');
+  dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  assert.deepEqual(log.kinds().at(-1), 'reverted');
+  assert.deepEqual(attributes(copy), { 'data-testid': 'odds-home', tabindex: '0' });
 });

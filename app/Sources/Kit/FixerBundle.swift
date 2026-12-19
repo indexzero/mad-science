@@ -108,8 +108,9 @@ public struct FixerBundle: Sendable, Equatable {
                         throw LoadError.malformed("core/dist/bootstrap.json userscripts")
                     }
                     // Not taken on trust: it is the digest these bytes carry
-                    // of themselves, or their SHA-256 when they carry none.
-                    guard text == (digestCarried(by: source) ?? hash) else {
+                    // of themselves. Bytes that carry none report none, and
+                    // their SHA-256 is no event's hash.
+                    guard let carried = digestCarried(by: source), text == carried else {
                         throw LoadError.hashMismatch("core/dist/userscripts/\(id).iife.js eventHash")
                     }
                     eventHash = text

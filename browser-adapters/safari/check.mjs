@@ -645,14 +645,15 @@ export function checkHashes({ manifest, files, bootstrap }) {
       add('E_USERSCRIPT_HASH', `${file} hashes to ${sha256Hex(bytes)} but the bootstrap file pins ${script.hash}`);
     } else if (Object.hasOwn(script, 'eventHash')) {
       // The value an event from this script carries, tied to these bytes: the
-      // digest the file holds of itself, or its SHA-256 when it holds none.
+      // digest the file holds of itself. A file that holds none reports none,
+      // and its SHA-256 is no event's hash.
       const carried = digestCarried(bytes);
-      if (script.eventHash !== (carried ?? script.hash)) {
+      if (carried === null || script.eventHash !== carried) {
         add(
           'E_USERSCRIPT_EVENT_HASH',
           `the bootstrap file pins eventHash ${script.eventHash} for ${file}, but ` +
             (carried === null
-              ? `the file carries no digest of its own and its SHA-256 is ${script.hash}`
+              ? `the file carries no digest of its own, so it reports none`
               : `the file carries the digest ${carried}`) +
             `: an event from this script would not match the bootstrap file. Run: ${ASSEMBLE_COMMAND}`,
         );

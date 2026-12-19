@@ -343,10 +343,14 @@ function loadUserscripts(root, origins, buildRecords, core) {
         'E_USERSCRIPT_HASH',
         `${relative} exists but ${PATHS.buildJson} does not record "${script.id}"; the file is stale, ${REBUILD}`);
     }
-    if (record.hash !== hash && !carriesOwnDigest(bytes, record.hash)) {
+    // The record is the digest the script reports in its events, and only
+    // the file can show that: it must carry exactly that digest of itself. A
+    // record that merely gives the file's SHA-256 pins a value the script
+    // never reports, as after an edit made since the build.
+    if (!carriesOwnDigest(bytes, record.hash)) {
       fail(
         'E_USERSCRIPT_HASH',
-        `${relative} hashes to ${hash} and does not match the digest ${record.hash} that ${PATHS.buildJson} records; ${REBUILD}`);
+        `${relative} hashes to ${hash} and does not carry the digest ${record.hash} that ${PATHS.buildJson} records; ${REBUILD}`);
     }
     // The scope gate and the timing are compiled into the built file. The
     // build recorded what it compiled, so a registry or file name edited
@@ -367,9 +371,10 @@ function loadUserscripts(root, origins, buildRecords, core) {
       id: script.id,
       hash,
       // The digest the script reports in its `userscript-ran` events, which
-      // is what build.json records. It was checked against these bytes just
-      // above, so a host can join an event to this entry without a second
-      // file: `hash` pins the file, `eventHash` names it in an event.
+      // is what build.json records and what the file carries of itself. It
+      // was checked against these bytes just above, so a host can join an
+      // event to this entry without a second file: `hash` pins the file,
+      // `eventHash` names it in an event.
       eventHash: record.hash,
       runAt: script.runAt,
       scope: {

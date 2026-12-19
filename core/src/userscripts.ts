@@ -55,6 +55,9 @@ export type UserScriptGate = { state(): UserScriptState; stop(): void };
 const SCRIPT_KINDS: readonly EventKind[] = ['applied', 'skipped', 'drift', 'reverted'];
 const IDLE_DELAY_MS = 200;
 const RECHECK_DEBOUNCE_MS = 50;
+// How many events a script may report in one document. Past it, one
+// `skipped`/`budget` event says so and the script's reports are dropped.
+const MAX_SCRIPT_EVENTS = 256;
 
 function isRecord(input: unknown): input is Record<string, unknown> {
   return typeof input === 'object' && input !== null && !Array.isArray(input);
@@ -85,6 +88,7 @@ export function startUserScript(
   let stopped = false;
   let observer: MutationObserver | null = null;
   let debounce: unknown = null;
+  let reported = 0;
 
   const identity = { scriptId: definition.id, hash: definition.hash };
   // Every event of this script names the script's own declared pathname
@@ -119,6 +123,12 @@ export function startUserScript(
         reason: input.reason,
       });
       if (clean === null) return;
+      if (reported > MAX_SCRIPT_EVENTS) return;
+      reported += 1;
+      if (reported > MAX_SCRIPT_EVENTS) {
+        send('skipped', { reason: 'budget' });
+        return;
+      }
       send(kind, {
         ...(clean.matchCount !== undefined ? { matchCount: clean.matchCount } : {}),
         ...(clean.attrs !== undefined ? { attrs: clean.attrs } : {}),

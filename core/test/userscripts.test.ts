@@ -590,6 +590,17 @@ test('gate: a script may report its own work, in the closed schema only', async 
   );
 });
 
+// D-011 N6. One script reporting 5000 times delivered 5001 events.
+test('gate: a script reports at most 256 events in a document, then one budget event', async () => {
+  const { events } = await gated(`${ORIGIN}/promo-overlay.html`, {}, ({ report }) => {
+    for (let index = 0; index < 5000; index += 1) report({ kind: 'applied', matchCount: 1, attrs: ['aria-label'] });
+  });
+  assert.equal(events.filter((event) => event.kind === 'applied').length, 256);
+  const last = events.at(-1) as (typeof events)[number];
+  assert.deepEqual([last.kind, last.reason, last.scriptId], ['skipped', 'budget', 'fixture-promo-focus']);
+  assert.equal(events.length, 258, 'userscript-ran, 256 reports, one budget event');
+});
+
 test('gate: an invalid definition never runs', async () => {
   const dom = await page('<main></main>', { url: `${ORIGIN}/promo-overlay.html` });
   let ran = 0;
@@ -724,15 +735,20 @@ test('site scripts: a loopback host is http and carries its port', () => {
   assert.deepEqual(site('localhost%3a3000.js').scope, { origin: 'http://localhost:3000', pathname: '/*', frame: 'top' });
 });
 
-test('site scripts: hex digits and host letters are case-insensitive, and https may name a port', () => {
-  assert.deepEqual(site('127.0.0.1%3A41731%2Fpromo-overlay.html.js').scope, {
+// D-011 N4: upper-case hex digits and host letters used to be a second
+// spelling of the same scope. Only the path keeps its case.
+test('site scripts: a host and its escapes are lower case, the path keeps its case, and https may name a port', () => {
+  assert.deepEqual(site('127.0.0.1%3a41731%2fpromo-overlay.html.js').scope, {
     origin: 'http://127.0.0.1:41731',
     pathname: '/promo-overlay.html',
     frame: 'top',
   });
-  assert.equal(site('127.0.0.1%3A41731%2Fpromo-overlay.html.js').id, 'site-127.0.0.1-3a41731-2fpromo-overlay.html');
-  assert.deepEqual(site('WhatSlip.COM%2FEvents.js').scope, { origin: SITE, pathname: '/Events', frame: 'top' });
-  assert.equal(site('WhatSlip.COM%2FEvents.js').id, 'site-whatslip.com-2fevents');
+  assert.equal(site('127.0.0.1%3a41731%2fpromo-overlay.html.js').id, 'site-127.0.0.1-3a41731-2fpromo-overlay.html');
+  assert.deepEqual(site('whatslip.com%2fEvents.js').scope, { origin: SITE, pathname: '/Events', frame: 'top' });
+  assert.equal(site('whatslip.com%2fEvents.js').id, 'site-whatslip.com-2fevents');
+  for (const file of ['127.0.0.1%3A41731%2Fpromo-overlay.html.js', 'WhatSlip.COM%2FEvents.js', 'WHATSLIP.COM.js']) {
+    assert.equal(deriveSiteScript(file, SITE_ALLOWED).ok, false, file);
+  }
   assert.deepEqual(site('whatslip.com%3a8443%2fslip.js').scope, {
     origin: 'https://whatslip.com:8443',
     pathname: '/slip',
@@ -810,6 +826,10 @@ const SITE_REJECTIONS: [string, string, RegExp][] = [
   ['the default https port spelled out', 'whatslip.com%3a443.js', /port 443 is the default for https; leave it out/],
   ['a file that is not .js', 'whatslip.com.mjs', /must end with "\.js"/],
   ['a name too long for an id', `${'a.'.repeat(70)}com.js`, /too long/],
+  // D-011 N4. A host and an escape have one spelling each: lower case.
+  ['an upper-case host', 'WhatSlip.com.js', /the host is written in lower case/],
+  ['an upper-case escape in the path', 'whatslip.com%2Fb.js', /an escape is written in lower case/],
+  ['an upper-case port separator', 'whatslip.com%3A8443.js', /an escape is written in lower case/],
 ];
 
 for (const [label, file, why] of SITE_REJECTIONS) {
@@ -828,7 +848,7 @@ test('site scripts: an origin off the allowlist fails with the exact origin to a
     ['whatslip.com%2fevents%2f*.js', 'https://whatslip.com'],
     ['whatslip.com%3a8443.js', 'https://whatslip.com:8443'],
     ['127.0.0.1%3a41731%2fpromo-overlay.html.js', 'http://127.0.0.1:41731'],
-    ['Sub.WhatSlip.com.js', 'https://sub.whatslip.com'],
+    ['sub.whatslip.com.js', 'https://sub.whatslip.com'],
   ];
   for (const [file, origin] of cases) {
     const derived = deriveSiteScript(file, []);
@@ -886,15 +906,15 @@ test('site scripts: work with no registry at all, in a stable order', () => {
 });
 
 test('site scripts: an id collision is rejected, naming the file', () => {
-  // Two names that differ only in case, or only in a replaced character.
-  const twins = collectUserScripts({ registry: null, files: ['whatslip.com.js', 'WhatSlip.com.js'], allowlist: SITE_ALLOWED });
+  // Two names whose paths differ only in case, or only in a replaced character.
+  const twins = collectUserScripts({ registry: null, files: ['whatslip.com%2fa.js', 'whatslip.com%2fA.js'], allowlist: SITE_ALLOWED });
   assert.equal(twins.ok, false);
   assert.deepEqual(twins.errors, [
-    'site script "whatslip.com.js": its id "site-whatslip.com" collides with site script "WhatSlip.com.js"',
+    'site script "whatslip.com%2fa.js": its id "site-whatslip.com-2fa" collides with site script "whatslip.com%2fA.js"',
   ]);
   assert.deepEqual(
     twins.scripts.map((script) => script.file),
-    ['WhatSlip.com.js'],
+    ['whatslip.com%2fA.js'],
   );
 
   const taken = collectUserScripts({
@@ -922,6 +942,20 @@ test('site scripts: two files that derive the same origin and pathname are refus
   assert.deepEqual(
     twice.scripts.map((script) => script.file),
     ['whatslip.com%2f*.js', 'whatslip.com%2fslip.js'],
+  );
+  // D-011 N4: a registry script for the same scope is refused the same way.
+  const shared = collectUserScripts({
+    registry: { version: 1, scripts: [entry({ scope: { origin: 'https://whatslip.com', pathname: '/slip', frame: 'top' } })] },
+    files: ['fixture-promo-focus.js', 'whatslip.com%2fslip.js', 'whatslip.com%2fslip%2f*.js'],
+    allowlist: SITE_ALLOWED,
+  });
+  assert.equal(shared.ok, false);
+  assert.deepEqual(shared.errors, [
+    'site script "whatslip.com%2fslip.js": its scope https://whatslip.com/slip is already the scope of registry script "fixture-promo-focus"',
+  ]);
+  assert.deepEqual(
+    shared.scripts.map((script) => script.file),
+    ['fixture-promo-focus.js', 'whatslip.com%2fslip%2f*.js'],
   );
   // Different pages of one host are still different scripts.
   const pages = collectUserScripts({

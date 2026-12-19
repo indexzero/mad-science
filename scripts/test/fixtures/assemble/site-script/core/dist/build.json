@@ -4,13 +4,13 @@
   "userscripts": [
     {
       "id": "demo-focus",
-      "hash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
+      "hash": "e4fd4104531536d566039e04e465a93a27315144cddc01ed94f861bcb56e73c7",
       "scope": { "origin": "http://127.0.0.1:41731", "pathname": "/promo-overlay.html", "frame": "top" },
       "runAt": "document_idle"
     },
     {
       "id": "site-127.0.0.1-3a41731-2fodds-cell.html",
-      "hash": "b78e01d0b47f0f01672f681f854d8d02afbd8296cd77d3b1b807c375c58c7c0e",
+      "hash": "c2e233cb5f12241727b7bee1f7d20f5c8fdec244864aa4292b4f049049f9d6ce",
       "scope": { "origin": "http://127.0.0.1:41731", "pathname": "/odds-cell.html", "frame": "top" },
       "runAt": "document_idle"
     }

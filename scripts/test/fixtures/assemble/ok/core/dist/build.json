@@ -4,7 +4,7 @@
   "userscripts": [
     {
       "id": "demo-focus",
-      "hash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
+      "hash": "e4fd4104531536d566039e04e465a93a27315144cddc01ed94f861bcb56e73c7",
       "scope": { "origin": "http://127.0.0.1:41731", "pathname": "/promo-overlay.html", "frame": "top" },
       "runAt": "document_idle"
     }

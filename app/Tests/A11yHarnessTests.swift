@@ -352,14 +352,24 @@ final class HarnessPathsAndBundleTests: XCTestCase {
         XCTAssertEqual(FixerBundle.digestCarried(by: stamped.text), stamped.digest)
     }
 
-    func testAFileThatCarriesNoDigestMayPinItsOwnHashAsTheEventHash() throws {
+    // D-011 N5: a file edited after the build, with every record updated to
+    // its new SHA-256, used to load with that SHA-256 as its event hash, a
+    // value the script never reports.
+    func testRefusesTheSHA256OfAFileThatCarriesNoDigestAsTheEventHash() throws {
         let plain = "(()=>{/* promo */})();"
         XCTAssertNil(FixerBundle.digestCarried(by: plain))
         let fileHash = FixerBundle.sha256Hex(Data(plain.utf8))
-        try writeBuild(script: plain, eventHash: fileHash)
-        let script = try XCTUnwrap(
-            try FixerBundle.load(paths: HarnessPaths(root: root)).userScripts.first)
-        XCTAssertEqual(script.eventHash, fileHash)
+        let edited = stampedScript().text + "// edited after the build\n"
+        XCTAssertNil(FixerBundle.digestCarried(by: edited))
+        let editedHash = FixerBundle.sha256Hex(Data(edited.utf8))
+        for (script, eventHash) in [(plain, fileHash), (edited, editedHash)] {
+            try writeBuild(script: script, eventHash: eventHash)
+            XCTAssertThrowsError(try FixerBundle.load(paths: HarnessPaths(root: root))) { error in
+                XCTAssertEqual(
+                    error as? FixerBundle.LoadError,
+                    .hashMismatch("core/dist/userscripts/fixture-promo-focus.iife.js eventHash"))
+            }
+        }
     }
 
     func testABootstrapFileWithoutTheKeyLoadsWithNoEventHash() throws {

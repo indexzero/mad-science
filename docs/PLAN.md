@@ -156,11 +156,13 @@ string prefixes.
 is truthful; `aria-label`, `aria-labelledby`, `aria-describedby`; `aria-live`,
 `aria-atomic`, and `aria-*` states backed by current application state;
 `tabindex` where a real action already exists; and keyboard activation for a
-control truthfully repaired as a button or a link. Enter activates on
-`keydown` and Space on `keyup`, as a native button does, but the core decides
-only after the page has handled the key: a page that already acts on it, or
-an ancestor that cancels it, gets no second click. A held Enter activates
-once. A state needs a role that supports it, and keyboard activation needs
+control truthfully repaired as a button or a link. Enter is decided at
+its `keyup`, or 100 ms after its `keydown`, and Space at its `keyup`, as a
+native button does, and the core decides only after the page has handled the
+key: a page that already acts on it by clicking, or an ancestor that cancels
+it, gets no second click. A page handler that acts on `keydown` with no
+click and no cancel is doubled; such a control needs no keyboard repair. A
+held Enter activates once. A state needs a role that supports it, and keyboard activation needs
 `tabindex` 0. Nothing else: no style, layout, content, network, prototype, or
 business logic changes, and no click action that does not already exist.
 
@@ -173,10 +175,13 @@ nothing; otherwise apply the whole patch atomically, remember the node in a
 changes included. What was applied is checked again each time: a literal
 name must still contain the control's visible text, every ID a patch refers
 to must still resolve, and a claimed native role must still be there; when
-one is not, the patch is taken back and `drift` is reported. A rule that
-keeps flapping is stopped for the document. An explicit `override` needs
-fixture evidence and its own review, and a role is never written over a
-native role without one.
+one is not, the patch is taken back and `drift` is reported. A rule whose
+node is taken back and patched again five times within ten seconds is
+stopped for the document; a node the page replaced is not a flap. An
+attribute the author already set to the patch's value is no conflict and
+stays the author's. An explicit `override` needs fixture evidence and its
+own review, a role is never written over a native role without one, and no
+override applies to a native control.
 
 **Review checks.** A repaired accessible name contains the control's visible
 text. Native HTML is the reference; ARIA is the constrained fallback.

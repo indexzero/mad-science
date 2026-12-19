@@ -571,3 +571,12 @@ test('schema: the allowlist holds exact origins only', () => {
     assert.deepEqual(result.origins, [], 'an invalid allowlist yields no origins at all');
   }
 });
+
+// D-011 N3. An alert that is never announced is not an alert.
+test('schema: role alert with aria-live off is rejected; aria-modal needs a dialog', () => {
+  rejects(oddsRule({ patch: { role: 'alert', 'aria-live': 'off' } }), /aria-live "off" contradicts role "alert"/, 'alert, off');
+  accepts(oddsRule({ patch: { role: 'alert', 'aria-live': 'assertive' } }), 'alert, assertive');
+  accepts(oddsRule({ patch: { role: 'status', 'aria-live': 'off' } }), 'status, off');
+  rejects(oddsRule({ patch: { role: 'region', 'aria-label': 'Slip', 'aria-modal': 'true' } }), /aria-modal is not supported on role "region"/, 'modal region');
+  rejects(oddsRule({ patch: { 'aria-modal': 'true' } }), /a state attribute needs a role/, 'modal with no role');
+});

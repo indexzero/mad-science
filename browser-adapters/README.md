@@ -104,7 +104,9 @@ node browser-adapters/build.mjs --target safari
   list by `eventHash`. A bootstrap file written before the key existed is
   still accepted, and the build then derives the value the same way. It is
   `null` for a file that carries no digest of its own when the core build
-  left no record of one; the real core build never writes such a file.
+  left no record of one and the bootstrap file pins none; a value pinned or
+  recorded for such a file is refused, because a file can never report its
+  own SHA-256. The real core build never writes such a file.
 - `options.noUserscripts`, true when the directory was built with
   `--no-userscripts`. An empty `userscripts` list without it means the
   bootstrap file held none.
@@ -119,8 +121,9 @@ node browser-adapters/build.mjs --target safari
   bootstrap file pins.
 - A `core/dist/build.json` that does not describe the user scripts being
   packaged: it does not list one of them, or it records for one an event hash
-  other than the digest the packaged file carries of itself. For a file that
-  carries no digest, the record may give the file's SHA-256 and nothing else.
+  other than the digest the packaged file carries of itself. A record for a
+  file that carries no digest is refused, even when it gives the file's
+  SHA-256.
 - A bundle whose canonical JSON does not hash to `build.rulesHash`.
 - A bootstrap file with a key outside the shared format.
 - A user script whose origin is off the allowlist, whose frame is not `top`,

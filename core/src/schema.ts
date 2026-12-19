@@ -401,6 +401,11 @@ function validatePatch(input: unknown, errors: string[]): Patch | null {
     if (patch['aria-modal'] !== undefined && !MODAL_ROLES.includes(patch.role)) {
       errors.push(`patch.aria-modal is not supported on role "${patch.role}"`);
     }
+    // An alert is a live region by definition; one that is not announced is
+    // not an alert.
+    if (patch.role === 'alert' && patch['aria-live'] === 'off') {
+      errors.push('patch.aria-live "off" contradicts role "alert", which is announced when it changes');
+    }
   }
   if (!ATTRIBUTE_NAMES.some((name) => input[name] !== undefined)) {
     errors.push('patch must set at least one attribute');
@@ -773,6 +778,10 @@ export function deriveSiteScript(file: string, allowlist: readonly string[]): Si
       'the pathname may use "%" only as %2f, the slash, and %25, a literal "%"; write every other character as it is',
     );
   }
+  if (/%[0-9a-f]?[A-F]/.test(name)) {
+    return fail('an escape is written in lower case: %2f, %3a, %25');
+  }
+  if (/[A-Z]/.test(rawHost)) return fail('the host is written in lower case');
   const hostText = rawHost.replace(/%3a/gi, ':');
   const pathText =
     rawPath === null ? null : rawPath.replace(/%(2f|25)/gi, (_escape, hex: string) => (hex === '25' ? '%' : '/'));
@@ -879,9 +888,14 @@ export function collectUserScripts(input: {
   const candidates = input.files
     .filter((file) => file.endsWith('.js') && !file.startsWith('.') && !named.includes(file))
     .sort();
-  // One page, one site script: two file names that derive the same origin and
-  // pathname are two spellings of one scope, and neither is used.
+  // One page, one site script: a file name that derives the origin and
+  // pathname of a registry entry or of another site script is a second
+  // spelling of one scope, and is refused.
   const claimed = new Map<string, string>();
+  for (const script of scripts) {
+    const where = `${script.scope.origin}${script.scope.pathname}`;
+    if (!claimed.has(where)) claimed.set(where, `registry script "${script.id}"`);
+  }
   for (const file of candidates) {
     const derived = deriveSiteScript(file, input.allowlist);
     if (!derived.ok) {
@@ -896,10 +910,10 @@ export function collectUserScripts(input: {
     const where = `${derived.entry.scope.origin}${derived.entry.scope.pathname}`;
     const earlier = claimed.get(where);
     if (earlier !== undefined) {
-      errors.push(`site script "${file}": its scope ${where} is already the scope of site script "${earlier}"`);
+      errors.push(`site script "${file}": its scope ${where} is already the scope of ${earlier}`);
       continue;
     }
-    claimed.set(where, file);
+    claimed.set(where, `site script "${file}"`);
     owners.set(derived.entry.id, `site script "${file}"`);
     scripts.push(derived.entry);
   }

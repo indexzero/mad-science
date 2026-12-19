@@ -1198,15 +1198,6 @@ describe('check 3, continued: the event hash the bootstrap file pins for a user 
     assert.deepEqual(checkFiles({ files: sealedWith(inputs, DIGEST), bootstrap: inputs.bootstrap }), []);
   });
 
-  test('passes when a file that carries no digest has its SHA-256 pinned as the event hash', () => {
-    const inputs = validInputs();
-    inputs.bootstrap.userscripts[0].eventHash = inputs.bootstrap.userscripts[0].hash;
-    assert.deepEqual(checkHashes(inputs), []);
-    assert.deepEqual(
-      checkFiles({ files: sealedWith(inputs, inputs.bootstrap.userscripts[0].hash), bootstrap: inputs.bootstrap }),
-      [],
-    );
-  });
 
   test('a bootstrap file written before the key existed is still read', () => {
     const inputs = validInputs();
@@ -1232,7 +1223,30 @@ describe('check 3, continued: the event hash the bootstrap file pins for a user 
         inputs.bootstrap.userscripts[0].eventHash = DIGEST;
         return inputs;
       },
-      message: /but the file carries no digest of its own and its SHA-256 is [0-9a-f]{64}/,
+      message: /but the file carries no digest of its own, so it reports none/,
+    },
+    // D-011 N5. A file edited after the build, with every record updated to
+    // its new SHA-256, used to pass: that is a value no event carries.
+    {
+      name: 'the SHA-256 of a file that carries no digest pinned as its event hash',
+      inputs: () => {
+        const inputs = validInputs();
+        inputs.bootstrap.userscripts[0].eventHash = inputs.bootstrap.userscripts[0].hash;
+        return inputs;
+      },
+      message: /^the bootstrap file pins eventHash [0-9a-f]{64} for userscripts\/promo-focus\.iife\.js, but the file carries no digest of its own, so it reports none/,
+    },
+    {
+      name: 'a stamped file edited after the build, with its new SHA-256 pinned as both hashes',
+      inputs: () => {
+        const inputs = stamped();
+        const edited = Buffer.concat([STAMPED, Buffer.from('// edited after the build\n')]);
+        inputs.files.set(SCRIPT_FILE, edited);
+        inputs.bootstrap.userscripts[0].hash = sha256(edited);
+        inputs.bootstrap.userscripts[0].eventHash = sha256(edited);
+        return inputs;
+      },
+      message: /but the file carries no digest of its own, so it reports none/,
     },
   ];
   for (const failure of failures) {

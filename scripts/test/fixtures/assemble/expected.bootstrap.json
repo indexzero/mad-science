@@ -70,8 +70,8 @@
   "userscripts": [
     {
       "id": "demo-focus",
-      "hash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
-      "eventHash": "dae18e95cbf7a085831093cf2040e76e69bfac8d6aef18b071a350fe2703ecf4",
+      "hash": "9d9495153a1f39aef2a518be6cac6fb6e6923163523571cd9d64f0423017df95",
+      "eventHash": "e4fd4104531536d566039e04e465a93a27315144cddc01ed94f861bcb56e73c7",
       "runAt": "document_idle",
       "scope": {
         "origin": "http://127.0.0.1:41731",

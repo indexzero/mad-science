@@ -75,7 +75,11 @@ identical bytes. `dist/userscripts/` is cleared on every build.
 A user-script `hash` is the SHA-256 of that script's bundle with its own
 embedded hash replaced by 64 zeros, because a file cannot contain its own
 digest. To check one: replace the hash in the file with 64 zeros and hash the
-result. The bundle reports this value in its `userscript-ran` event.
+result. The bundle reports this value in its `userscript-ran` event. The
+assembler, the extension build, the Safari check, and the app's loader each
+require the `eventHash` they are given to be exactly the digest the packaged
+file carries of itself; a file that carries none reports none, and its own
+SHA-256 is never accepted in its place.
 
 ## How the host starts the core
 
@@ -150,18 +154,27 @@ Rules live in a rules file (`../rules/*.rules.json`), not in this directory.
      `role` in the same patch, or declare `"targetHasNativeRole": true` when
      the element already has one, such as a real `button`. The core holds
      that declaration against every match each time it evaluates the rule; on
-     an element with no native or explicit role the rule is skipped.
+     an element with no native role and no ARIA role that means something the
+     rule is skipped. `none`, `presentation`, `generic`, and a token that is no
+     ARIA role do not count; in a list of fallback roles the first real one
+     does.
    - A literal `aria-label` must contain the control's visible text (WCAG
      2.5.3). The core checks this when it applies the rule and on every later
      evaluation, and it observes text changes for that purpose. When the text
-     no longer fits, it takes the patch back and reports `drift`. The check
-     ignores case and white space, and text that is `hidden`, `aria-hidden`,
-     or not displayed. A control with no visible text, such as an icon,
-     passes, and so does a role that is not named from its content (`dialog`,
-     `region`, `group`, `list`, `alert`, `status`) and a form field. **For
-     anything that changes, such as a price, use `aria-labelledby` and point
-     it at the elements that show the text.** A literal name is right only
-     for text that stays put.
+     no longer fits, it takes the patch back and reports `drift`. The text is
+     compared without case and white space, but on the name's own word
+     boundaries: `2.1` and `10` are not in `Home win, 2.10`, while `Home win`
+     is, and so is `Harbor` split across two inline elements. Visible text
+     skips anything `hidden`, `aria-hidden`, or not displayed, takes an
+     image's `alt` and a child's own `aria-label`, and counts only words with
+     a letter or a digit: a glyph such as `×` or `▾` is not a label. A
+     control that shows no text, such as an icon, passes; but a control that
+     showed text when the rule named it and shows none later (emptied, or a
+     lock icon in place of a price) is `drift`. A role that is not named from
+     its content (`dialog`, `region`, `group`, `list`, `alert`, `status`)
+     and a form field are not checked. **For anything that changes, such as a
+     price, use `aria-labelledby` and point it at the elements that show the
+     text.** A literal name is right only for text that stays put.
    - Every ID in `aria-labelledby`, `aria-describedby`, and `aria-controls`
      must name an element in the document, when the rule is applied and for
      as long as it stays applied. If one stops resolving, the core takes the
@@ -187,6 +200,10 @@ Rules live in a rules file (`../rules/*.rules.json`), not in this directory.
      text field, `aria-selected` on an option or a tab, and so on). The core
      does not verify that a dialog marked `aria-modal="true"` really keeps
      the rest of the page inert; that stays a review check.
+   - `role: "alert"` with `aria-live: "off"` is rejected: an alert is
+     announced. `role: "listitem"` is applied only to an element whose
+     parent is a list (`ul`, `ol`, `menu`, or `role="list"`); elsewhere the
+     rule is skipped with reason `schema`.
 4. **Say what success looks like** in `expect`, and for a live control name
    its `live.actionClass`. The core validates these; the probe uses them. A
    resource in `expect.resources` is expected on the document's own origin.
@@ -200,11 +217,15 @@ Pathname patterns are a subset of URL Pattern syntax: literal segments,
 `:name` for exactly one non-empty segment, and one final `*` segment for any
 remainder (`/event/:id`, `/event/*`). Nothing else is accepted.
 
-A rule never overwrites what the author wrote. The whole rule is skipped, and
-reports `skipped` with reason `author-semantics`, if any of these holds for
-any match:
+A rule never overwrites what the author wrote. An attribute the author
+already set to exactly the patch's value is no conflict: the core does not
+write it, does not restore it, and does not remove it on revert, and if the
+author later changes it the rule steps back with `author-semantics`. A `div`
+the author made focusable with `tabindex="0"` and nothing else is repaired
+without `override`. The whole rule is skipped, and reports `skipped` with
+reason `author-semantics`, if any of these holds for any match:
 
-- a patched attribute is already present and non-empty;
+- a patched attribute is already present, non-empty, and has another value;
 - the element is natively interactive, or sits inside an element that is (a
   `button`, a link, a `label`), and the patch sets a role or `tabindex`;
 - the patch sets a role and the element has a native role that is not
@@ -213,40 +234,59 @@ any match:
   table or one of its parts, a `dialog`, a `figure`, an `img` with no empty
   `alt`, a `fieldset`, and so on. An element with no role worth keeping (a
   `div`, a `span`, a `p`, an unnamed `section`) is fair game;
-- the patch sets a name and the element already has one, from `aria-label`,
-  a resolvable `aria-labelledby`, a `label`, `alt`, `title`, a `legend`, a
-  `caption`, a `figcaption`, an SVG `title`, or, for a role named from its
-  content, its content.
+- the patch sets a name and the element already has another one, from
+  `aria-label`, a resolvable `aria-labelledby`, a `label`, `alt`, `title`, a
+  `legend`, a `caption`, a `figcaption`, an SVG `title`, or, for a role named
+  from its content, its content;
+- the patch sets `keyboardActivation` and the author already gave the element
+  the patch's role: how that control answers the keyboard is the author's,
+  and a second activation would double it;
+- the element carries every attribute of the patch with the rule's values
+  and is not a copy the core can take over (see below).
 
 `"override": true` lifts that, and is only accepted together with
-`"overrideReviewed": "<note naming the review>"`.
+`"overrideReviewed": "<note naming the review>"`. It never applies to a native
+control (`button`, `a[href]`, `input`, `select`, `textarea`, `summary`): such
+an element is skipped with `author-semantics`, because the page now has a
+real control there.
 
 Put a control's role, name, and `tabindex` in one rule. Two rules may patch
 the same element only if they set different attributes.
 
 ### Keyboard activation
 
-Enter activates on `keydown` and Space on `keyup`, with the Space `keydown`
-default prevented so the page does not scroll, as on a native button. A held
-Enter activates once, not once per repeat.
+Enter is decided at its `keyup`, or 100 ms after its `keydown` if the key is
+still down, whichever comes first. Space is decided at its `keyup`, with the
+Space `keydown` default prevented so the page does not scroll. A held Enter
+activates once, not once per repeat, and a second Enter `keydown` while the
+first is undecided (a copy the page dispatched) is not a second press.
 
-The core does not act while the key event is still travelling. It decides in
-a task of its own, after every listener of the page has run, and activates
-only if nobody cancelled the event and no click reached the control in the
-meantime. A page that handles the key itself, on the control or by delegation
-from an ancestor as most frameworks do, therefore gets one activation and not
-two, and a `preventDefault` from an ancestor is respected the way a native
-button respects it. A handler that performs the action directly, with no
-click and no `preventDefault`, cannot be told apart from no handler; such a
-control needs no `keyboardActivation`.
+The core does not act while a key event is still travelling. It decides in a
+task of its own, after every listener of the page has run, and activates only
+if nobody cancelled the `keydown` or the `keyup` and no click reached the
+control since the `keydown`. A page that handles the key itself, on the
+control or by delegation from an ancestor as most frameworks do, therefore
+gets one activation and not two: by cancelling the key, or by clicking at the
+`keydown`, at the `keyup`, or from a timer that fires before the decision. A
+`preventDefault` from an ancestor is respected the way a native button
+respects it.
 
-A press ends when focus leaves the control or any key comes up. A key typed
-in a field inside the control's shadow root is the field's. All of this is
-done from listeners on the window; a patched element gets no listener.
+**Doubling that remains possible.** A page handler that performs the action
+directly on `keydown`, with no click and no `preventDefault`, cannot be told
+apart from no handler, and the action then happens twice. So can a page that
+clicks from a timer that fires after the decision (after the `keyup`, or more
+than 100 ms after a held `keydown`). Such a control already answers the
+keyboard and needs no keyboard repair in the first place: leave
+`keyboardActivation` out of its rule.
 
-A natively interactive element is never given key handling, with one
-exception: a native link made a `button` by a reviewed override answers Enter
-itself and is given Space, which every button answers.
+There is no activation for a control that is no longer in the document, has
+`aria-disabled="true"`, is not displayed, or has `pointer-events: none`, nor
+when the key's target is a native control inside the repaired element. A
+Space press ends when focus leaves the control or Space comes up; another key
+released in between, such as Tab rolled over Space, does not end it. A key
+typed in a field inside the control's shadow root is the field's. All of this
+is done from listeners on the window; a patched element gets no listener. A
+natively interactive element is never given key handling.
 
 ### What a rule reports
 
@@ -284,7 +324,7 @@ the fixture pages no rule targets are told apart by it.
 | `drift`, `schema` | what the patch declares is no longer true; `attrs` names the attribute: `aria-label` when the name no longer contains the visible text, `aria-labelledby`, `aria-describedby`, or `aria-controls` when an ID no longer resolves |
 | `skipped`, `author-semantics` | the author's own semantics would be overwritten (see above) |
 | `skipped`, `schema` | the rule cannot be applied as written: its selector or binding is invalid, it depends on its own patch, another rule owns the attribute, or `targetHasNativeRole` or a state does not fit the element's role |
-| `skipped`, `budget` with a `ruleId` | the rule was applied and taken back five times on one page and is stopped for the document, or it has sent its 256 events for this document and goes quiet (it keeps working) |
+| `skipped`, `budget` with a `ruleId` | the rule sent its 256 `applied` events for this document and sends no more of them (it keeps working, and still reports every other kind); or it is stopped for the document and its patch taken back (`attrs` names what was removed), because one node was taken back and patched again five times within ten seconds, or because it sent 256 events of the other kinds |
 | `skipped`, `budget` with no `ruleId` | evaluations or resource events hit their limit |
 
 A cause is reported once, and again only when it changes. While a `drift` or
@@ -292,12 +332,18 @@ a `skipped` with reason `schema` (role or state) holds, the rule is evaluated
 again on every change and applies as soon as the page fits it.
 
 If the page copies a patched node, by cloning it or by parsing its markup
-again, the copy carries the patch and none of the behaviour. Once a rule has
-applied in a document, a matching node it holds no record for that carries
-every attribute of the patch with exactly the rule's values is treated as
-such a copy. If it is the rule's match it is taken over and reported as
-`applied`; if the count is wrong it is stripped with the rest, and the
-`reverted` event names the attributes.
+again, the copy carries the patch and none of the behaviour. A node the core
+holds no record for is taken over as such a copy only when all of these hold:
+the patched node it replaces is no longer in the document; it is the same kind
+of element under the same parent; it carries every attribute of the patch
+with exactly the rule's values (a bound state may hold either value); and the
+patch includes a literal `aria-label` or `aria-labelledby`, because a bare
+`role="button" tabindex="0"` is also what an author's own fix looks like. It
+is then reported as `applied` and reverted like a node the core patched.
+Otherwise it is the author's and the rule is skipped with `author-semantics`.
+The core never removes an attribute from a node it did not write to: a second
+node carrying the patch beside a patched one is a count mismatch like any
+other, and only the patched node is reverted.
 
 ## User scripts
 
@@ -325,7 +371,8 @@ script's own, the gate installs nothing.
 `applied`, `skipped`, `drift`, or `reverted`; the gate adds the script's
 identity, the document's origin, and as `path` the script's own `pathname`
 pattern as declared (`/promo-overlay.html`, `/events/*`), never the address
-the page is at.
+the page is at. A script reports at most 256 events in one document; then one
+`skipped` event with reason `budget` says so, and later reports are dropped.
 
 A script may import other local files, but only by relative path and only
 from inside the user-scripts directory. Keep shared modules in a
@@ -357,10 +404,11 @@ names as its `file` is a site script. Its scope is its file name:
 <host>[%3a<port>][%2f<path>].js
 ```
 
-The name is percent-encoded; `%3a` is `:` and `%2f` is `/`, in either case.
-One scope has one spelling, so those are the only escapes: `%3a` before the
-port, `%2f` for each slash, and `%25` for a literal `%` in the path. Every
-other character is written as it is, `*` included.
+The name is percent-encoded; `%3a` is `:` and `%2f` is `/`. One scope has
+one spelling, so those are the only escapes, always in lower case: `%3a`
+before the port, `%2f` for each slash, and `%25` for a literal `%` in the
+path. The host is lower case too. Every other character is written as it is,
+`*` included; the path keeps its case.
 
 | File name | Runs on |
 |---|---|
@@ -383,7 +431,8 @@ other character is written as it is, `*` included.
   is rejected with the form to use. A port that is the scheme's default is
   left out.
 - Two files that derive the same origin and pathname (`whatslip.com.js` and
-  `whatslip.com%2f*.js`) are two spellings of one scope, and the build fails
+  `whatslip.com%2f*.js`), or a file that derives the origin and pathname of
+  a registry entry, are two spellings of one scope, and the build fails
   naming both.
 - The derived entry is enabled, runs at `document_idle` in the top frame, and
   has the id `site-` plus the file name without `.js`, lowercased, with every
@@ -394,12 +443,14 @@ other character is written as it is, `*` included.
   for you.
 
 Because every top-level `*.js` file is either a registry script or a site
-script, helper modules belong in a subdirectory. A top-level file that looks
-like a script and is not used is named in the build output with the reason:
-one whose name starts with a dot, a `.mjs` or `.ts` file no registry entry
-names, and a symbolic link, which is never followed. A bundled file must also
-be inside the user-scripts directory by its real path: a link in a
-subdirectory that points out of it fails the build.
+script, helper modules belong in `lib/` and their tests in `test/`. Every
+other entry that looks like a script and is not built is named in the build
+output with the reason: a top-level file whose name starts with a dot, a
+`.mjs`, `.ts`, `.jsx`, or `.js.bak` file no registry entry names, a symbolic
+link, which is never followed, a directory named like a script, and a script
+in any subdirectory other than `lib/` and `test/`. A bundled file must also be
+inside the user-scripts directory by its real path: a link in a subdirectory
+that points out of it fails the build.
 
 `node build.mjs --no-userscripts` builds neither kind.
 
@@ -433,11 +484,15 @@ event schema, and `src/entry.ts`, the composition root, imports the adapters.
   as having no role. Check it in the accessibility inspector before writing a
   rule for one.
 - **Copies the core cannot recognize.** A copy of a repaired element is taken
-  over only once the rule has applied in this document and only if it carries
-  every patch attribute with exactly the rule's values. A copy the page then
-  changed, a copy the selector does not match, and markup the page saved and
-  restored into a new document all read as the author's own and are left
-  alone, with `skipped` and reason `author-semantics`.
+  over only in the place of a patched node that left the document (see "What
+  a rule reports"). A copy beside the original, under another parent, of a
+  patch with no literal name, a copy the page then changed, a copy the
+  selector does not match, and markup the page saved and restored into a new
+  document all read as the author's own and are left alone, with `skipped`
+  and reason `author-semantics` where the selector matches them. The
+  converse also holds: an author's own control put in the place of a patched
+  node, with exactly the patch's role, name, and `tabindex`, cannot be told
+  from a copy and is taken over.
 - **History without events.** `history.pushState` fires no event. Scope is
   re-checked on `pageshow`, `popstate`, `hashchange`, the Navigation API's
   `currententrychange` where the engine has it, and every change to the
@@ -445,7 +500,13 @@ event schema, and `src/entry.ts`, the composition root, imports the adapters.
   navigation that changes nothing in the document is seen at the next change.
 - **Label in name is approximate.** Visible text is read from the DOM, not
   from layout. Text hidden by a clipping technique still counts as visible,
-  so a name must include it; text drawn by CSS or an image does not count.
+  so a name must include it; text drawn by CSS, text in a shadow root, and
+  an input's value do not count. The visible text must appear in the name as
+  one run: `Yankees +110` is not in `Yankees moneyline, +110`, a comma
+  between two visible fragments (`Harbor City` and `2.10` against `Harbor
+  City, 2.10`) breaks the run, and a typographic minus is not a hyphen. The
+  memory of a control that showed text is kept per node: a new node that the
+  page renders empty in its place is a new control, and passes.
 - **Synthetic clicks.** Keyboard activation calls `click()`, which the page
   sees as an untrusted event. A page that ignores untrusted clicks will not
   respond to it. The click comes one task after the key, not inside the key
@@ -453,7 +514,13 @@ event schema, and `src/entry.ts`, the composition root, imports the adapters.
 - **Closed shadow roots.** A key typed inside a closed shadow root reaches the
   window already retargeted to the host, and cannot be told from a key on the
   host.
-- **Flapping stops a rule for the document.** A rule applied and taken back
-  five times without the page leaving its scope is stopped until the document
-  is reloaded. Leaving the rule's scope through history and coming back is
-  not counted, and starts the count again.
+- **Flapping stops a rule for the document.** One node taken back and patched
+  again five times within ten seconds, without the page leaving the rule's
+  scope, stops the rule until the document is reloaded. A node the page
+  replaced with a new one is not counted, however often it happens. Leaving
+  the rule's scope through history and coming back is not counted either,
+  and starts the count again.
+- **A rule that has said 256 other things stops.** A rule has 256 events of
+  kinds other than `applied` to spend in one document. When they are spent
+  it is stopped and its patch taken back, so it never acts with nothing
+  reported.

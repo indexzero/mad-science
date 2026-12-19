@@ -182,8 +182,8 @@ test('only enabled user scripts appear, with the hash of their built file', () =
   assert.deepEqual(scripts[0], {
     id: 'demo-focus',
     hash: sha256Hex(readFileSync(path.join(root, 'core/dist/userscripts/demo-focus.iife.js'))),
-    // This fixture's built file carries no digest of its own, so build.json
-    // records, and its events would report, the hash of the file.
+    // The fixture's built file is stamped as the core build stamps one: it
+    // carries the digest build.json records, which is what its events report.
     eventHash: readJson(root, 'core/dist/build.json').userscripts[0].hash,
     runAt: 'document_idle',
     scope: { origin: 'http://127.0.0.1:41731', pathname: '/promo-overlay.html', frame: 'top' },
@@ -446,6 +446,28 @@ test('fails when a stamped user script was edited after the build', () => {
   assertRefused(root, 'E_USERSCRIPT_HASH');
 });
 
+// D-011 N5. A file edited after the build, with build.json set to its new
+// SHA-256, used to assemble with that SHA-256 as eventHash: a value the
+// script never reports.
+test('fails when build.json records the SHA-256 of a file that carries no digest of its own', () => {
+  const root = makeTree();
+  const { text } = stampedScript();
+  const edited = Buffer.from(text.replace('void 0;', 'void 1;'), 'utf8');
+  writeFileSync(path.join(root, 'core/dist/userscripts/demo-focus.iife.js'), edited);
+  edit(root, 'core/dist/build.json', (build) => {
+    build.userscripts[0].hash = sha256Hex(edited);
+  });
+  assertRefused(root, 'E_USERSCRIPT_HASH');
+  // The same for a file that never carried one.
+  const plain = makeTree();
+  const bytes = Buffer.from('(() => { void 0; })();\n', 'utf8');
+  writeFileSync(path.join(plain, 'core/dist/userscripts/demo-focus.iife.js'), bytes);
+  edit(plain, 'core/dist/build.json', (build) => {
+    build.userscripts[0].hash = sha256Hex(bytes);
+  });
+  assertRefused(plain, 'E_USERSCRIPT_HASH');
+});
+
 test('fails when a user script only mentions the recorded digest', () => {
   const root = makeTree();
   const { digest } = stampedScript();
@@ -671,12 +693,13 @@ test('a site script takes its scope from its file name, as the core derives it',
   const root = makeSiteTree();
   // A second site script for the allowlisted https origin, every path.
   writeFileSync(path.join(root, 'userscripts/sportsbook.example.js'), 'export default function run() {}\n');
-  const built = '(() => { /* built site script */ })();\n';
+  // Stamped as the core build stamps every bundle.
+  const { digest, text: built } = stampedScript('void 2;');
   writeFileSync(path.join(root, 'core/dist/userscripts/site-sportsbook.example.iife.js'), built);
   edit(root, 'core/dist/build.json', (build) => {
     build.userscripts.push({
       id: 'site-sportsbook.example',
-      hash: sha256Hex(built),
+      hash: digest,
       scope: { origin: 'https://sportsbook.example', pathname: '/*', frame: 'top' },
       runAt: 'document_idle',
     });

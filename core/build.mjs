@@ -148,10 +148,32 @@ function localImportsOnly(scriptRoot, scriptFile) {
   };
 }
 
-// Top-level entries of the user-scripts directory that look like scripts and
-// that the build does not use, each with the reason. A file left out without
-// a word looks the same as a script that was built and did nothing.
-function skippedScripts(entries, registry) {
+// A name that looks like a script: a JavaScript or TypeScript extension,
+// possibly followed by one more suffix, as in ".jsx" or ".js.bak".
+const SCRIPT_LIKE = /\.(?:[cm]?[jt]sx?)(?:\.[^/]*)?$/i;
+// Subdirectories that hold what scripts import and their tests, not scripts.
+const HELPER_DIRECTORIES = new Set(['lib', 'test']);
+const MAX_DEPTH = 8;
+
+// Every entry below `directory` that looks like a script, as paths relative
+// to the user-scripts directory. A link is listed, never followed.
+function scriptsBelow(directory, prefix, depth = 0) {
+  const found = [];
+  if (depth > MAX_DEPTH) return found;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const relative = `${prefix}/${entry.name}`;
+    if (SCRIPT_LIKE.test(entry.name)) found.push(relative);
+    if (entry.isDirectory()) found.push(...scriptsBelow(join(directory, entry.name), relative, depth + 1));
+  }
+  return found;
+}
+
+// Entries of the user-scripts directory that look like scripts and that the
+// build does not use, each with the reason: top-level files it cannot use,
+// directories named like scripts, and scripts in any subdirectory but lib/
+// and test/. A file left out without a word looks the same as a script that
+// was built and did nothing.
+function skippedScripts(scriptsPath, entries, registry) {
   const named = new Set();
   if (registry !== null && typeof registry === 'object' && Array.isArray(registry.scripts)) {
     for (const entry of registry.scripts) {
@@ -161,7 +183,15 @@ function skippedScripts(entries, registry) {
   const skipped = [];
   for (const entry of entries) {
     const name = entry.name;
-    if (!/\.(?:[cm]?js|[cm]?ts)$/i.test(name) || entry.isDirectory()) continue;
+    if (entry.isDirectory()) {
+      if (HELPER_DIRECTORIES.has(name)) continue;
+      if (SCRIPT_LIKE.test(name)) skipped.push([name, 'it is a directory, and a script is one file']);
+      for (const inner of scriptsBelow(join(scriptsPath, name), name)) {
+        skipped.push([inner, 'it is in a subdirectory, and only files at the top level are built']);
+      }
+      continue;
+    }
+    if (!SCRIPT_LIKE.test(name)) continue;
     if (!entry.isFile()) {
       skipped.push([name, entry.isSymbolicLink() ? 'it is a symbolic link, and a link is never followed' : 'it is not a regular file']);
     } else if (named.has(name)) {
@@ -287,7 +317,7 @@ async function main(argv) {
       .sort();
     const registryPath = join(scriptsPath, REGISTRY_FILE);
     const registry = files.includes(REGISTRY_FILE) ? readJson(registryPath, 'registry') : null;
-    for (const [name, why] of skippedScripts(entries, registry)) {
+    for (const [name, why] of skippedScripts(scriptsPath, entries, registry)) {
       notes.push(`userscripts: skipped "${name}": ${why}`);
     }
     const result = collectUserScripts({ registry, files, allowlist });

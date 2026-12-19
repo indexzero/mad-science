@@ -157,9 +157,30 @@ export function insideNativeInteractive(element: Element): boolean {
   return false;
 }
 
+// The concrete roles of WAI-ARIA 1.2. A token outside this list is no role.
+const ARIA_ROLES: ReadonlySet<string> = new Set([
+  'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption', 'cell',
+  'checkbox', 'code', 'columnheader', 'combobox', 'complementary', 'contentinfo', 'definition', 'deletion',
+  'dialog', 'directory', 'document', 'emphasis', 'feed', 'figure', 'form', 'generic', 'grid', 'gridcell',
+  'group', 'heading', 'img', 'insertion', 'link', 'list', 'listbox', 'listitem', 'log', 'main', 'marquee',
+  'math', 'menu', 'menubar', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'meter', 'navigation', 'none',
+  'note', 'option', 'paragraph', 'presentation', 'progressbar', 'radio', 'radiogroup', 'region', 'row',
+  'rowgroup', 'rowheader', 'scrollbar', 'search', 'searchbox', 'separator', 'slider', 'spinbutton', 'status',
+  'strong', 'subscript', 'superscript', 'switch', 'tab', 'table', 'tablist', 'tabpanel', 'term', 'textbox',
+  'time', 'timer', 'toolbar', 'tooltip', 'tree', 'treegrid', 'treeitem',
+]);
+
+// Roles that say the element is nothing in particular. `generic` is the role
+// of a plain div; a name on it is prohibited.
+const NO_ROLES: readonly string[] = ['none', 'presentation', 'generic'];
+
+// The first token of the role attribute that is an ARIA role, the way a list
+// of fallback roles is read, or null.
 function explicitRole(element: Element): string | null {
-  const explicit = (element.getAttribute('role') ?? '').trim().toLowerCase().split(/\s+/)[0];
-  return explicit === '' ? null : explicit;
+  for (const token of (element.getAttribute('role') ?? '').trim().toLowerCase().split(/\s+/)) {
+    if (ARIA_ROLES.has(token)) return token;
+  }
+  return null;
 }
 
 function hasOwnName(element: Element): boolean {
@@ -224,10 +245,38 @@ export function currentRole(element: Element): string | null {
 }
 
 // True when the element is a control or a structure in its own right: it has
-// an explicit role, a native role, or native interaction. This is what a rule
-// claims with `targetHasNativeRole`.
+// native interaction, an ARIA role that means something, or a native role.
+// This is what a rule claims with `targetHasNativeRole`. `none`,
+// `presentation`, `generic`, and a token that is no role do not meet it.
 export function hasRole(element: Element): boolean {
-  return currentRole(element) !== null || hasNativeInteractiveRole(element);
+  if (hasNativeInteractiveRole(element)) return true;
+  const explicit = explicitRole(element);
+  if (explicit !== null) return !NO_ROLES.includes(explicit);
+  return implicitRole(element) !== null;
+}
+
+// True when the element is a native control: the page has a real control
+// there, and no rule, not even a reviewed override, writes over it.
+export function isNativeControl(element: Element): boolean {
+  switch (htmlName(element)) {
+    case 'button':
+    case 'select':
+    case 'textarea':
+    case 'summary':
+      return true;
+    case 'a':
+      return element.hasAttribute('href');
+    case 'input':
+      return inputType(element) !== 'hidden';
+    default:
+      return false;
+  }
+}
+
+// True when the element sits where a list item may: directly in a list.
+export function inListContext(element: Element): boolean {
+  const parent = element.parentElement;
+  return parent !== null && currentRole(parent) === 'list';
 }
 
 // The role the element has today: its explicit role, or the native role of
@@ -334,11 +383,23 @@ export function hasAccessibleName(element: Element): boolean {
   return role !== null && NAMED_FROM_CONTENT.includes(role) && hasContentName(element);
 }
 
+// The attributes of the patch the element already carries with exactly the
+// patch's value. Such an attribute is no conflict: the core does not write
+// it, does not restore it, and does not remove it on revert.
+export function sameAsPatch(element: Element, desired: readonly (readonly [string, string])[]): Set<string> {
+  const same = new Set<string>();
+  for (const [name, wanted] of desired) {
+    if (element.getAttribute(name) === wanted) same.add(name);
+  }
+  return same;
+}
+
 // True when applying the patch would overwrite or contradict something the
-// author already supplied on this element.
-export function hasAuthorSemantics(element: Element, patch: Patch): boolean {
+// author already supplied on this element. `same` names the attributes the
+// element already carries with the patch's own value (see sameAsPatch).
+export function hasAuthorSemantics(element: Element, patch: Patch, same: ReadonlySet<string> = new Set()): boolean {
   for (const name of ATTRIBUTE_NAMES) {
-    if (patch[name] !== undefined && filled(element.getAttribute(name))) return true;
+    if (patch[name] !== undefined && !same.has(name) && filled(element.getAttribute(name))) return true;
   }
   const native = hasNativeInteractiveRole(element);
   if (patch.role !== undefined && native) return true;
@@ -348,13 +409,27 @@ export function hasAuthorSemantics(element: Element, patch: Patch): boolean {
   if (patch.role !== undefined && implicitRole(element) !== null) return true;
   // A control inside a native control would be operated twice.
   if ((patch.role !== undefined || patch.tabindex !== undefined) && insideNativeInteractive(element)) return true;
+  // The author already made this element the patch's control. How it answers
+  // the keyboard is the author's too: a second activation would double it.
+  if (patch.keyboardActivation === true && same.has('role')) return true;
   if (
     (patch['aria-label'] !== undefined || patch['aria-labelledby'] !== undefined) &&
-    hasAccessibleName(element)
+    hasNameBesides(element, same)
   ) {
     return true;
   }
   return false;
+}
+
+// True when the element has an accessible name other than the one the patch
+// gives it. A naming attribute that already equals the patch's is the patch's
+// own name, and it outranks every source below it.
+function hasNameBesides(element: Element, same: ReadonlySet<string>): boolean {
+  if (same.has('aria-labelledby')) return false;
+  const labelledby = element.getAttribute('aria-labelledby');
+  if (labelledby !== null && resolvesReference(element, labelledby)) return true;
+  if (same.has('aria-label')) return false;
+  return hasAccessibleName(element);
 }
 
 // True when the element's own role supports every state the patch sets. It is
@@ -369,10 +444,13 @@ export function supportsPatchStates(element: Element, patch: Patch): boolean {
   return true;
 }
 
-// Removes case and all white space, so that text split across inline elements
-// compares equal to the same words in a name.
-function squeeze(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, '');
+// Only a word with a letter or a digit says something. A glyph such as "×" or
+// "▾" standing alone is not a label.
+const SAYS_SOMETHING = /[\p{L}\p{N}]/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/gu;
+
+function words(text: string): string[] {
+  return text.split(/\s+/).filter((word) => SAYS_SOMETHING.test(word));
 }
 
 function skipsText(element: Element, win: any): boolean {
@@ -395,35 +473,76 @@ function skipsText(element: Element, win: any): boolean {
   return style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse';
 }
 
-// True when a literal name still contains the text the control shows (WCAG
-// 2.5.3), compared without case or white space. A control that shows no text,
-// such as an icon, passes. So does an element whose role is not named from
-// its content: a dialog or a region is not labelled by repeating everything
-// inside it.
-//
-// `role` is the role the element has once the patch is applied. The walk is
-// bounded: content longer than the name cannot be contained in it, and a
-// control with more nodes than the limit fails.
-export function nameContainsVisibleText(element: Element, name: string, role: string | null, win: any): boolean {
-  if (role === null || !NAMED_FROM_CONTENT.includes(role)) return true;
+// True when a literal name is held to the text the element shows: its role,
+// once the patch is applied, is named from content, and it is not a form
+// field, whose content is a value. A dialog or a region is not labelled by
+// repeating everything inside it.
+export function nameFollowsContent(element: Element, role: string | null): boolean {
+  if (role === null || !NAMED_FROM_CONTENT.includes(role)) return false;
   const tag = htmlName(element);
-  if (tag === 'input' || tag === 'select' || tag === 'textarea') return true;
-  const wanted = squeeze(name);
+  return tag !== 'input' && tag !== 'select' && tag !== 'textarea';
+}
+
+// The text the element shows, lower case, with no white space, made of the
+// words that have a letter or a digit; '' when it shows none. Hidden,
+// `aria-hidden`, and not-displayed elements are skipped, an image gives its
+// `alt`, and an element with its own `aria-label` gives that label in place of
+// its content. Null when the walk passes `limit` characters or the node limit:
+// such content cannot be contained in a name of that length.
+export function shownText(element: Element, win: any, limit: number): string | null {
   let shown = '';
   let visited = 0;
-  // Returns false as soon as the content can no longer fit in the name.
+  const add = (text: string): boolean => {
+    for (const word of words(text)) shown += word.toLowerCase();
+    return shown.length <= limit;
+  };
   const collect = (node: Node): boolean => {
     for (let child = node.firstChild; child !== null; child = child.nextSibling) {
       visited += 1;
       if (visited > MAX_TEXT_NODES) return false;
       if (child.nodeType === 3) {
-        shown += squeeze((child as Text).data);
-        if (shown.length > wanted.length) return false;
-      } else if (child.nodeType === 1 && !skipsText(child as Element, win)) {
-        if (!collect(child)) return false;
+        if (!add((child as Text).data)) return false;
+        continue;
+      }
+      if (child.nodeType !== 1 || skipsText(child as Element, win)) continue;
+      const own = (child as Element).getAttribute('aria-label');
+      if (filled(own)) {
+        if (!add(own as string)) return false;
+      } else if (htmlName(child as Element) === 'img') {
+        if (!add((child as Element).getAttribute('alt') ?? '')) return false;
+      } else if (!collect(child)) {
+        return false;
       }
     }
     return true;
   };
-  return collect(element) && wanted.includes(shown);
+  return collect(element) ? shown : null;
+}
+
+// True when `shown` (from shownText) is part of the name on the name's own
+// token boundaries. The name is compared the same way, lower case and with no
+// white space, but a match must begin where a word of the name begins and
+// end where one ends: "2.1" and "10" are not in "Home win, 2.10", and
+// "Harbor" split across two inline elements still is. Punctuation at the edge
+// of a word may be left out: "Home win" is in "Home win, 2.10".
+export function nameContainsShown(name: string, shown: string): boolean {
+  if (shown === '') return true;
+  let squeezed = '';
+  const starts = new Set<number>();
+  const ends = new Set<number>();
+  for (const word of words(name)) {
+    const lower = word.toLowerCase();
+    const inner = Array.from(lower.matchAll(LETTER_OR_DIGIT));
+    const first = inner[0].index as number;
+    const last = (inner[inner.length - 1].index as number) + inner[inner.length - 1][0].length;
+    starts.add(squeezed.length);
+    starts.add(squeezed.length + first);
+    ends.add(squeezed.length + last);
+    ends.add(squeezed.length + lower.length);
+    squeezed += lower;
+  }
+  for (let at = squeezed.indexOf(shown); at !== -1; at = squeezed.indexOf(shown, at + 1)) {
+    if (starts.has(at) && ends.has(at + shown.length)) return true;
+  }
+  return false;
 }

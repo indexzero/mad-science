@@ -363,14 +363,33 @@ test('build: every script-like file it does not use is named, with the reason', 
   writeFileSync(join(input.scripts, '.whatslip.com.js'), 'export default function run() {}\n');
   writeFileSync(join(input.scripts, 'notes.md'), 'not a script\n');
   mkdirSync(join(input.scripts, 'vendor.js'));
+  // D-011 N4: these were skipped without a word.
+  writeFileSync(join(input.scripts, 'whatslip.com%2fa.jsx'), 'export default function run() {}\n');
+  writeFileSync(join(input.scripts, 'whatslip.com%2fold.js.bak'), 'export default function run() {}\n');
+  mkdirSync(join(input.scripts, 'whatslip.com%2fdir.js'));
+  mkdirSync(join(input.scripts, 'sub', 'deeper'), { recursive: true });
+  writeFileSync(join(input.scripts, 'sub', 'whatslip.com%2fdeep.js'), 'export default function run() {}\n');
+  writeFileSync(join(input.scripts, 'sub', 'deeper', 'helper.ts'), 'export {};\n');
+  // What scripts import and their tests are not scripts, and are not named.
+  mkdirSync(join(input.scripts, 'lib'), { recursive: true });
+  mkdirSync(join(input.scripts, 'test'), { recursive: true });
+  writeFileSync(join(input.scripts, 'lib', 'helper.js'), 'export const x = 1;\n');
+  writeFileSync(join(input.scripts, 'test', 'helper.test.mjs'), 'export {};\n');
 
   const result = build(input);
   assert.equal(result.status, 0, result.stderr);
   const skipped = result.stdout.split('\n').filter((line) => line.startsWith('userscripts: skipped'));
+  const SUBDIRECTORY = 'it is in a subdirectory, and only files at the top level are built';
   assert.deepEqual(skipped, [
     'userscripts: skipped ".whatslip.com.js": its name starts with a dot',
+    `userscripts: skipped "sub/deeper/helper.ts": ${SUBDIRECTORY}`,
+    `userscripts: skipped "sub/whatslip.com%2fdeep.js": ${SUBDIRECTORY}`,
+    'userscripts: skipped "vendor.js": it is a directory, and a script is one file',
+    'userscripts: skipped "whatslip.com%2fa.jsx": a site script must end with ".js", and no registry entry names this file',
+    'userscripts: skipped "whatslip.com%2fdir.js": it is a directory, and a script is one file',
     'userscripts: skipped "whatslip.com%2flinked.js": it is a symbolic link, and a link is never followed',
     'userscripts: skipped "whatslip.com%2fmodule.mjs": a site script must end with ".js", and no registry entry names this file',
+    'userscripts: skipped "whatslip.com%2fold.js.bak": a site script must end with ".js", and no registry entry names this file',
   ]);
   // None of them was built, and the scripts that are used are not listed.
   assert.deepEqual(listing(join(input.out, 'userscripts')), [
@@ -399,6 +418,29 @@ test('build: site-script names that are a second spelling of a scope fail the bu
   ];
   for (const [label, files, why] of cases) {
     const input = inputs({ registry: null, files });
+    const result = build(input);
+    assert.equal(result.status, 1, label);
+    assert.match(result.stderr, why, label);
+    assert.deepEqual(listing(input.out), [], label);
+  }
+  // D-011 N4: upper case is a second spelling too, and so is a site script
+  // for the scope of a registry script.
+  const more: [string, Record<string, string>, unknown, RegExp][] = [
+    ['an upper-case host', { 'WhatSlip.com.js': script }, null, /site script "WhatSlip\.com\.js": the host is written in lower case/],
+    ['an upper-case escape', { 'whatslip.com%2Fb.js': script }, null, /site script "whatslip\.com%2Fb\.js": an escape is written in lower case/],
+    [
+      'a site script for the scope of a registry script',
+      {
+        'fixture-promo-focus.js': SCRIPT_SOURCE,
+        'switched-off.js': script,
+        '127.0.0.1%3a41731%2fpromo-overlay.html.js': script,
+      },
+      undefined,
+      /site script "127\.0\.0\.1%3a41731%2fpromo-overlay\.html\.js": its scope http:\/\/127\.0\.0\.1:41731\/promo-overlay\.html is already the scope of registry script "fixture-promo-focus"/,
+    ],
+  ];
+  for (const [label, files, registry, why] of more) {
+    const input = inputs({ registry, files });
     const result = build(input);
     assert.equal(result.status, 1, label);
     assert.match(result.stderr, why, label);
@@ -490,6 +532,8 @@ test('build: the built core runs as a classic script and repairs the page', asyn
     assert.equal(cell.getAttribute('tabindex'), '0');
     cell.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     assert.equal(clicks, 0, 'the key is decided after it has been dispatched');
+    cell.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+    assert.equal(clicks, 0, 'and decided after its keyup has been dispatched, too');
     await sleep(20);
     assert.equal(clicks, 1);
     assert.deepEqual(Object.getOwnPropertyNames(win).sort(), globalsBefore, 'the bundle leaves no global behind');
