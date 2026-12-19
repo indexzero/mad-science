@@ -638,7 +638,13 @@ final class LiveDecisionTests: XCTestCase {
     /// capture the slip, remove it" needs, and nothing more.
     func testTheCommittedPolicyDeclaresOnlyTheOddsToggles() {
         XCTAssertEqual(committed.classes, ["add-selection": [odds], "remove-selection": [odds]])
-        XCTAssertTrue(committed.overlays.isEmpty && committed.textFields.isEmpty)
+        XCTAssertTrue(committed.overlays.isEmpty)
+        // Measured on 2026-12-19: the slip that holds a selection shows its
+        // stake field, so the page does not read as clear for the removal
+        // unless that one field is declared. The owner approved declaring it.
+        // It is declared as present only: with no stake container, nothing
+        // may be typed into it.
+        XCTAssertEqual(committed.textFields, ["betslip-wager-box__input"])
         XCTAssertTrue(committed.frames.isEmpty && committed.stakeContainers.isEmpty)
         XCTAssertEqual(committed.paths, ["/"])
         XCTAssertEqual(committed.bannerControlsWithoutID, ["AXLink": 1])

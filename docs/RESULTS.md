@@ -245,32 +245,53 @@ longer declared: neither is needed to add one selection, look at the slip,
 and remove it. No live action has been taken, and the probe refuses all live
 input until the fixture matrices have been run again with it.
 
-## The first live action
+## Live actions on the signed-out page
 
-2026-12-19, Safari 27.2, the signed-out page at `/`, the development
-extension on, by the owner's instruction to run although no review has
-cleared the action policy since its second rebuild. One run of
-`scripts/live-subject.mjs`.
+2026-12-19, the signed-out page at `/`, the development extension on in
+each browser. Run by the owner's instruction although no review has cleared
+the action policy since its second rebuild. Each browser is its own
+measurement; nothing is pooled. One control was used throughout: the first
+odds toggle of the declared class.
 
-| Step | Result |
-|---|---|
-| Observe | live, path `/`, clear, signed out |
-| Judge | 116 controls allowed for add-selection |
-| Locate the first control of the declared class | a checkbox-role toggle, not checked |
-| AXPress, add-selection | effect observed |
-| Capture of the slip holding one selection | stored; signed out; condition `unexpected`, `undeclared-text-field` |
-| AXPress, remove-selection | not sent: `stopped:page-condition` |
-| Disarm | 1 action taken |
+| | Chrome 159 | Safari 27.2 |
+|---|---|---|
+| Observe before | live, `/`, clear, signed out | live, `/`, clear, signed out |
+| Controls allowed for add-selection | 120 | 110 |
+| AXPress: add, then remove | effect observed, effect observed | effect observed, effect observed |
+| Pointer: add, then remove | effect observed, effect observed | effect observed, effect observed |
+| Keyboard, Tab to the control then Return: add, then remove | effect observed, effect observed | not done: see below |
+| Slip holding one selection, captured read-only | stored; clear; signed out | stored; clear; signed out |
+| Run complete, `evidence.json` written | yes | no |
+| Selection left in the slip at the end | none | none |
 
-The stop is the policy working. The slip with a selection shows one text
-field (role `AXTextField`, class `betslip-wager-box__input`), and the policy
-file declares none, so the page no longer read as clear and nothing further
-was sent. The pointer and the keyboard were not reached, and no run was made
-in Chrome. One selection was left in the signed-out slip. No evidence record
-(`evidence.json`) was written, because the run did not complete.
+What happened in order.
 
-Stored under the ignored `var/`: `var/live/draftkings/safari/populated-slip.json`,
-`var/live/draftkings/safari/run-2026-12-19T05-45-45-335Z.json`.
+1. Safari, first run. AXPress added the selection (effect observed). The
+   slip then showed its stake field, the policy file declared no text
+   field, the page read `unexpected` (`undeclared-text-field`), and the
+   probe sent nothing more. That stop is the policy working. One selection
+   was left in the slip.
+2. The owner approved declaring that one field. `textFields` in
+   `rules/subjects/sportsbook.draftkings.com.policy.json` now holds the
+   class `betslip-wager-box__input`. It is declared as present only: with
+   no stake container declared, nothing may be typed into it. The test that
+   pins the committed policy pins this value. When the page was next read,
+   no odds toggle was selected; the harness had not removed the selection.
+3. Safari, second run. AXPress and the pointer each added and removed the
+   selection. The keyboard step did not reach the control: 60 presses of
+   Tab did not land on it, so no key was sent to it and the run stopped.
+4. Safari, afterwards. A Tab walk alone reported the control already
+   focused. A Return for add-selection was then refused by the probe's own
+   target check and not sent; the control stayed unselected. The cause is
+   not determined: Safari's Tab setting, the page's focus order, and the
+   probe's focus check are all candidates.
+5. Chrome. Its native fixture pages were run again first (28 of 28), since
+   the runner requires a passing fixture record and the repaired run of 31
+   of 32 had replaced it. The live run then completed on all three channels.
+
+Stored under the ignored `var/`: `var/live/draftkings/chrome/evidence.json`
+with the captures it names; `var/live/draftkings/safari/populated-slip.json`
+and the `run-*.json` records beside it.
 
 ## The second review of the action policy
 

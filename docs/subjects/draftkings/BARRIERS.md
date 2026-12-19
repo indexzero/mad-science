@@ -170,6 +170,19 @@ Evidence: `var/live/draftkings/chrome/05-with-extension.json` and
 extension, `var/live/draftkings/chrome/04-sportsbook-home.json` and
 `var/live/draftkings/safari/01-sportsbook-home.json`.
 
+### The slip holding one selection
+
+Captured read-only in each browser on 2026-12-19, after one selection was
+added through the accessibility API (`docs/RESULTS.md`, "Live actions on the
+signed-out page"). Read so far for one thing only: what the action policy
+must declare. The slip then holds one text field, role `AXTextField`, class
+`betslip-wager-box__input`, with an id made of that class and a suffix that
+changes per load. The captures have not yet been read for barriers.
+
+One candidate barrier came out of the run itself and is not yet explained:
+in Safari, 60 presses of Tab did not bring focus to the first odds control;
+in Chrome the same step reached it.
+
 ## Main site home, `https://www.draftkings.com/`
 
 804 nodes; 217 interactive; 98 without an accessible name.

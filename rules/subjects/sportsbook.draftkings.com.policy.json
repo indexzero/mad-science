@@ -24,7 +24,7 @@
     "remove-selection": ["cb-market__button"]
   },
   "overlays": [],
-  "textFields": [],
+  "textFields": ["betslip-wager-box__input"],
   "frames": { "ids": [], "classes": [] },
   "stakeContainers": { "ids": [], "classes": [] },
   "paths": ["/"]

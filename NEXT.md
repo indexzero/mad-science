@@ -34,34 +34,29 @@ iteration; the site script stays in the development builds meanwhile.
 - [ ] Then one short, time-limited review of only these changes, and the
       script measured once more on the real page in all three hosts.
 
-## Fast follow: finish the first live run
+## Fast follow: after the first live runs
 
-On 2026-12-19 the owner said "run live anyway". In Safari the first live
-action worked: AXPress on the first odds toggle added a selection and the
-page confirmed it. The guard then stopped the run, correctly: the slip now
-showed its stake field, and the policy file declares no text field. The run
-never reached the pointer or the keyboard, and Chrome was not run.
+On 2026-12-19, by the owner's instruction, one selection was added and
+removed on the real signed-out page: in Chrome by AXPress, pointer, and
+keyboard; in Safari by AXPress and pointer (`docs/RESULTS.md`, "Live actions
+on the signed-out page"). What that leaves:
 
-- [ ] **A selection is left in the signed-out Safari slip.** The harness
-      will not press again while the page is in that condition. Remove it by
-      hand, or after the next item.
-- [ ] **Declare the stake field, with a review.** The populated slip holds
-      one text field, class `betslip-wager-box__input` (its id is that class
-      plus a per-load suffix). Adding that class to `textFields` in
-      `rules/subjects/sportsbook.draftkings.com.policy.json` lets the page
-      read as clear with a selection in the slip; it does not allow typing,
-      which also needs `stakeContainers`. This widens what the live guard
-      accepts, so it was not done without the owner: the session's
-      permission check refused the edit.
-- [ ] **The runner cannot finish as written.** `scripts/live-subject.mjs`
-      adds, then removes; the remove always meets the populated slip. Once
-      the field is declared, also let a run start from a control that is
-      already selected, so a stopped run can be cleaned up.
-- [ ] **Chrome's fixture record.** The runner refuses Chrome because its
-      latest full fixture run is the repaired one, 31 of 32 (the pointer on
-      the promo close control, refused as not on target). Resolve that
-      refusal or rerun the native pages before a live run in Chrome.
-- [ ] **The probe's policy is still unreviewed** since its second rebuild
-      (`ebcd1f2`). The review that was stopped should run before more live
-      input, split into short, time-limited parts.
-
+- [ ] **Review the action policy.** It has not been reviewed since its
+      second rebuild (`ebcd1f2`), and it changed once more on the owner's
+      approval: the stake field's class is declared in `textFields`. Run the
+      review in short, time-limited parts.
+- [ ] **Safari and the keyboard.** 60 presses of Tab did not reach the first
+      odds control, and a Return sent while the control reported focus was
+      refused by the probe's target check. Find which of Safari's Tab
+      setting, the page's focus order, and the probe's focus check is the
+      cause; keep the Tab walk's stops in the run record; then run the
+      keyboard step alone.
+- [ ] **Read the populated slip for barriers**, in each browser, and add
+      them to the inventory. Then declare what the next actions need (stake
+      entry, slip tabs, expand and collapse) and run those.
+- [ ] **Let a run start from a control that is already selected**, so a
+      stopped run can be cleaned up by the harness and not by hand.
+- [ ] **One fixture record, two variants.** A repaired-page run replaces the
+      native-page record the live runner requires. Decide which the runner
+      should require, and resolve Chrome's one refused pointer press on the
+      promo close control (repaired pages, 31 of 32).
