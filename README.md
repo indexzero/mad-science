@@ -259,6 +259,20 @@ extension in that browser. It never contacts a live site: for the live
 subject it checks only that each browser's recorded evidence exists
 (`node scripts/subject-evidence.mjs`).
 
+That evidence comes from one script, the only one here that sends input to a
+live site, and it is never run by the verifier:
+
+```sh
+node scripts/live-subject.mjs --browser safari --dry-run   # read, judge, locate; sends nothing
+node scripts/live-subject.mjs --browser safari             # the run itself
+```
+
+On one control that the site's policy file declares, it adds a selection and
+removes it again, once through each of AXPress, the pointer, and the
+keyboard, and captures the slip while it holds that one selection. Every
+input goes through the probe. The first refusal or stop ends the run, and
+only a complete run writes `var/live/<subject>/<browser>/evidence.json`.
+
 Raw evidence goes under `var/`, which git ignores because captures hold page
 text. Each browser's files are separate. The durable summaries are
 [`docs/RESULTS.md`](docs/RESULTS.md),
