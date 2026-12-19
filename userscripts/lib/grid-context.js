@@ -16,6 +16,10 @@
 //   - it is in a group whose control count is exactly rows times columns;
 //   - no unrecognised header sits between that group's row headers and its
 //     controls;
+//   - the group has column headings of its own: a run of them that came after
+//     the previous group, and after any event that showed no controls. Only a
+//     site script that declares `columnHeader.shared` lets one run of
+//     headings stand above several events;
 //   - where the page has a layout to measure, it is on its row header's line
 //     and under its column header.
 //
@@ -24,11 +28,24 @@
 // page) has the name removed. A stale name on a price is worse than none.
 //
 // The helper does not forget a name it wrote. A copy of a named control,
-// made when a page re-parses its own markup, carries a label this helper
-// wrote: it is renamed and cleared like the original. A control the page
-// later names its own way (`aria-labelledby`) has this helper's label taken
-// off at once. Stopping clears every label it wrote, on originals and copies
-// alike. The one thing it will not touch is a label it never wrote.
+// made when a page re-parses or clones its own markup, carries a label this
+// helper wrote: inside the grid it is renamed like the original, and anywhere
+// else in the document it is cleared. A control the page later names its own
+// way (`aria-labelledby`) has this helper's label taken off at once. Stopping
+// clears every label it wrote, on originals and copies alike.
+//
+// That holds after it has stopped, too. A page may keep its own markup, as a
+// string or a clone, and put it back later, with labels this helper wrote
+// still in it and no pass left to correct them. So stopping leaves one
+// observer behind for the life of the document. Its only act is to take such
+// a label off again the moment it returns. It names nothing and reports
+// nothing.
+//
+// How it tells a copy from a name someone else wrote: the element carries,
+// character for character, a label this helper wrote, and is the same kind of
+// element (the same tag) as a control this helper named. A label that fails
+// either test is never touched. The cost is stated here: an element of that
+// tag that the page itself gives exactly such a label is taken for a copy.
 
 const collapse = (text) => text.replace(/\s+/g, ' ').trim();
 
@@ -147,8 +164,14 @@ export function alignment(group) {
  * Reads one container and returns its groups in document order.
  *
  * A group is the controls of one event with the row headers that precede
- * them and the most recent run of column headers. `ok` says whether the
- * group may be named, and `reason` says why not.
+ * them and its own run of column headers. `ok` says whether the group may be
+ * named, and `reason` says why not.
+ *
+ * A run of column headers serves one group. A group that follows without a
+ * run of its own (its headings are drawn in markup the selector does not
+ * match) has no column header and is not named: it is not read under its
+ * neighbour's headings. `columnHeader.shared: true` declares the other
+ * layout, one run above several events, and keeps the run until the next.
  */
 export function planGrid(container, config) {
   const union = [config.rowHeader.selector, config.columnHeader.selector, config.control.selector].join(', ');
@@ -158,6 +181,7 @@ export function planGrid(container, config) {
   let controls = [];
   let inColumnRun = false;
   let lastKind = null;
+  const shared = config.columnHeader.shared === true;
 
   const flush = () => {
     if (controls.length > 0) {
@@ -171,6 +195,8 @@ export function planGrid(container, config) {
         else group.ok = true;
       }
       groups.push(group);
+      // The run of headings was this group's.
+      if (!shared) columns = [];
     }
     controls = [];
   };
@@ -190,7 +216,9 @@ export function planGrid(container, config) {
       if (kind === 'other') {
         // Row headers followed by something else that looks like one, with
         // no control in between, were headers of an event with no controls.
-        // They are not the next event's headers.
+        // They are not the next event's headers, and neither are the column
+        // headers that stood with them.
+        if (!shared && rows.length > 0) columns = [];
         rows = [];
         inColumnRun = false;
       } else if (kind === 'row') {
@@ -211,24 +239,32 @@ export function planGrid(container, config) {
   return groups;
 }
 
-// The label strings a ledger's helper has written, newest last. A control
-// that carries one of them and is not in the ledger is a copy of a control
-// this helper named (the page re-parsed its markup): it is this helper's to
-// rename and to clear, not a name someone else wrote.
-const LABELS = new WeakMap();
+// What a ledger's helper remembers of its own writes: the label strings,
+// newest last, and the tags of the elements it wrote them on. An element that
+// carries one of those strings, has one of those tags, and is not in the
+// ledger is a copy of a control this helper named (the page re-parsed or
+// cloned its markup): it is this helper's to rename and to clear, not a name
+// someone else wrote. The strings are bounded; one older than the newest
+// 4096 is no longer recognised and is then left alone like any other.
+const MEMORY = new WeakMap();
 const LABEL_LIMIT = 4096;
-function labelsOf(written) {
-  let labels = LABELS.get(written);
-  if (!labels) {
-    labels = new Set();
-    LABELS.set(written, labels);
+function memoryOf(written) {
+  let memory = MEMORY.get(written);
+  if (!memory) {
+    memory = { labels: new Set(), tags: new Set() };
+    MEMORY.set(written, memory);
   }
-  return labels;
+  return memory;
 }
-function remember(labels, label) {
-  labels.delete(label);
-  labels.add(label);
-  if (labels.size > LABEL_LIMIT) labels.delete(labels.values().next().value);
+function remember(memory, control, label) {
+  memory.tags.add(control.localName);
+  memory.labels.delete(label);
+  memory.labels.add(label);
+  if (memory.labels.size > LABEL_LIMIT) memory.labels.delete(memory.labels.values().next().value);
+}
+function isCopy(element, memory) {
+  const label = element.getAttribute('aria-label');
+  return label !== null && memory.labels.has(label) && memory.tags.has(element.localName);
 }
 
 /**
@@ -244,7 +280,7 @@ function remember(labels, label) {
  */
 export function nameGridControls(root, config, written) {
   const result = { named: 0, renamed: 0, unchanged: 0, removed: 0, skippedGroups: 0, misplacedGroups: 0, foreignLabels: 0 };
-  const labels = labelsOf(written);
+  const memory = memoryOf(written);
   const wanted = new Map();
   const containers = [...root.querySelectorAll(config.container)];
   // A site script may say when the page is the one it was written for.
@@ -279,20 +315,21 @@ export function nameGridControls(root, config, written) {
     }
     written.delete(control);
   }
-  // And from copies of such controls, which the ledger never held.
-  for (const container of containers) {
-    for (const element of container.querySelectorAll('[aria-label]')) {
-      if (!wanted.has(element) && labels.has(element.getAttribute('aria-label'))) {
-        element.removeAttribute('aria-label');
-        result.removed += 1;
-      }
+  // And from copies of such controls, which the ledger never held, wherever
+  // in the document the page put them.
+  for (const element of root.querySelectorAll('[aria-label]')) {
+    if (!wanted.has(element) && isCopy(element, memory)) {
+      element.removeAttribute('aria-label');
+      result.removed += 1;
     }
   }
 
   for (const [control, label] of wanted) {
     const current = control.getAttribute('aria-label');
     const mine = written.get(control);
-    const own = current !== null && (current === mine || (mine === undefined && labels.has(current)));
+    // Its own label, or one this helper wrote for any control: the page may
+    // have copied a label from one control to another.
+    const own = current !== null && (current === mine || memory.labels.has(current));
     if (control.hasAttribute('aria-labelledby')) {
       // The page names it another way now.
       if (own) {
@@ -315,7 +352,7 @@ export function nameGridControls(root, config, written) {
       continue;
     }
     control.setAttribute('aria-label', label);
-    remember(labels, label);
+    remember(memory, control, label);
     written.set(control, label);
     if (current === null) result.named += 1;
     else result.renamed += 1;
@@ -326,11 +363,12 @@ export function nameGridControls(root, config, written) {
 /**
  * Removes every label this helper wrote and still owns: from every control
  * it named, wherever that control is now and whatever it matches now, and
- * from every copy of one anywhere under `root`.
+ * from every copy of one anywhere under `root`. What it wrote stays
+ * remembered, so a copy that turns up later is still known for one.
  */
 export function unnameGridControls(root, config, written) {
   let removed = 0;
-  const labels = labelsOf(written);
+  const memory = memoryOf(written);
   for (const [control, mine] of written) {
     if (control.getAttribute('aria-label') === mine) {
       control.removeAttribute('aria-label');
@@ -339,22 +377,52 @@ export function unnameGridControls(root, config, written) {
   }
   written.clear();
   for (const element of root.querySelectorAll('[aria-label]')) {
-    if (labels.has(element.getAttribute('aria-label'))) {
+    if (isCopy(element, memory)) {
       element.removeAttribute('aria-label');
       removed += 1;
     }
   }
-  labels.clear();
   return removed;
+}
+
+/**
+ * Stays behind after the helper has stopped. A page that kept its own markup
+ * and puts it back brings labels this helper wrote back with it, on nodes
+ * nothing will rename. This takes each one off as it arrives, and does
+ * nothing else. Returns the observer, or null when nothing was ever written.
+ */
+export function guardAgainstReturn({ document, window }, written) {
+  const memory = memoryOf(written);
+  if (memory.labels.size === 0) return null;
+  const clear = (element) => {
+    if (isCopy(element, memory)) element.removeAttribute('aria-label');
+  };
+  const guard = new window.MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        clear(record.target);
+        continue;
+      }
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        clear(node);
+        for (const element of node.querySelectorAll('[aria-label]')) clear(element);
+      }
+    }
+  });
+  guard.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label'] });
+  return guard;
 }
 
 /**
  * Keeps the names current while the page changes: prices update, rows are
  * replaced, a market locks. One observer, debounced, with a ceiling on
  * passes per second. It watches children, text, and the attributes that
- * change what a control is, whether it shows, or how the page names it,
- * never `aria-label`, so its own writes do not wake it. Returns a function
- * that stops it and takes its labels back.
+ * change what a control is, whether it shows, or how the page names it. That
+ * includes `aria-label`, which the page may write too; a change to it that
+ * is this helper's own write is recognised and wakes nothing. Returns a
+ * function that stops it, takes its labels back, and leaves the guard
+ * described at `guardAgainstReturn`.
  *
  * What it reports: `applied` when controls that had no name are named (not
  * when a name follows a price), `reverted` when names are taken back, and
@@ -392,13 +460,28 @@ export function watchGrid({ document, window, report, signal }, config) {
     timer = window.setTimeout(pass, wait);
   };
 
-  const observer = new window.MutationObserver(schedule);
+  // This helper's own write, seen again as a change: the label now on the
+  // element is the one the ledger holds for it, or the element has none, is
+  // not in the ledger, and lost a label this helper wrote.
+  const memory = memoryOf(written);
+  const isOwnWrite = (record) => {
+    if (record.type !== 'attributes' || record.attributeName !== 'aria-label') return false;
+    const current = record.target.getAttribute('aria-label');
+    if (current !== (written.get(record.target) ?? null)) return false;
+    return current !== null || (record.oldValue !== null && memory.labels.has(record.oldValue));
+  };
+  const observer = new window.MutationObserver((records) => {
+    if (!records.every(isOwnWrite)) schedule();
+  });
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['class', 'hidden', 'aria-hidden', 'aria-labelledby', 'style', 'alt', 'id'],
+    attributeOldValue: true,
+    attributeFilter: [
+      'class', 'hidden', 'aria-hidden', 'aria-label', 'aria-labelledby', 'style', 'alt', 'id', 'disabled', 'aria-disabled',
+    ],
   });
   pass();
 
@@ -409,6 +492,7 @@ export function watchGrid({ document, window, report, signal }, config) {
     if (timer !== null) window.clearTimeout(timer);
     const removed = unnameGridControls(document, config, written);
     if (removed > 0) report({ kind: 'reverted', matchCount: removed, attrs: ['aria-label'] });
+    guardAgainstReturn({ document, window }, written);
   };
   signal.addEventListener('abort', stop, { once: true });
   return stop;

@@ -5,7 +5,7 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  alignment, headerWords, nameGridControls, planGrid, unnameGridControls, visibleText, watchGrid,
+  alignment, guardAgainstReturn, headerWords, nameGridControls, planGrid, unnameGridControls, visibleText, watchGrid,
 } from '../lib/grid-context.js';
 
 // jsdom is a pinned dev dependency of core/; these tests borrow it.
@@ -16,12 +16,16 @@ const { JSDOM } = createRequire(join(here, '../../core/package.json'))('jsdom');
 // live sportsbook: one flat container, column labels, then for each event two
 // row links followed by rows-times-columns price controls, with other links
 // of the same class in between.
+// One run of column labels stands above every event of this board, which the
+// configuration has to declare. OWN is the same without that declaration:
+// every event needs headings of its own, as on the live page.
 const CONFIG = {
   container: '.board',
   rowHeader: { selector: 'a.side', test: (element) => element.querySelector('.crest') !== null },
-  columnHeader: { selector: '.col' },
+  columnHeader: { selector: '.col', shared: true },
   control: { selector: '.price' },
 };
+const OWN = { ...CONFIG, columnHeader: { selector: '.col' } };
 
 const cell = (points, odds) => `<button type="button" class="price" aria-pressed="false">`
   + (points ? `<span class="pts">${points}</span>` : '') + `<span class="odds">${odds}</span></button>`;
@@ -624,5 +628,218 @@ describe('what wakes the watcher and what it reports', () => {
     assert.deepEqual(events, [{ kind: 'skipped', matchCount: 1, reason: 'schema' }]);
     controller.abort();
     window.close();
+  });
+});
+
+// The inputs of the fourth review (D-015).
+
+const pause = (window, ms = 400) => new Promise((done) => window.setTimeout(done, ms));
+const SIX_A = [cell('+1.5', '1.91'), cell('O 5.5', '1.90'), cell('', '2.40'), cell('-1.5', '1.91'), cell('U 5.5', '1.92'), cell('', '1.61')].join('');
+const SIX_B = [cell('', '2.05'), cell('O 6.5', '1.95'), cell('-1.5', '3.10'), cell('', '1.80'), cell('U 6.5', '1.87'), cell('+1.5', '1.36')].join('');
+const heads = (className, words) => words.map((word) => `<span class="${className}">${word}</span>`).join('');
+const sides = (first, second) => `<a class="side" href="#1"><span class="crest"></span><span>${first}</span></a>`
+  + `<a class="side" href="#2"><span class="crest"></span><span>${second}</span></a>`;
+const page = (inner) => `<!doctype html><html lang="en"><body><main><div class="board">${inner}</div></main><aside id="slip"></aside></body></html>`;
+
+describe('a group is read under its own headings only', () => {
+  // The second event shows Win, Total, Line. Its headings are drawn with a
+  // class the selector does not match.
+  const second = (className) => page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}
+    <a class="side" href="#event">Open event page</a>
+    ${heads(className, ['Win', 'Total', 'Line'])}${sides('Frost Bay', 'Pine Hollow')}${SIX_B}`);
+
+  test('a group whose headings the selector misses is not named with its neighbour\'s', () => {
+    const { document } = dom(second('col-plain')).window;
+    const groups = planGrid(document.querySelector('.board'), OWN);
+    assert.equal(groups[0].ok, true);
+    assert.equal(groups[1].ok, false);
+    assert.equal(groups[1].reason, 'no-header');
+    const result = nameGridControls(document, OWN, new Map());
+    assert.equal(result.named, 6);
+    assert.equal(result.misplacedGroups, 1);
+    assert.deepEqual(labels(document).slice(6), new Array(6).fill(null), 'a price under "Win" is not announced as "Line"');
+  });
+
+  test('with headings the selector matches, each group gets its own', () => {
+    const { document } = dom(second('col')).window;
+    nameGridControls(document, OWN, new Map());
+    assert.equal(labels(document)[0], 'Harbor City, Line, +1.5 1.91');
+    assert.equal(labels(document)[6], 'Frost Bay, Win, 2.05');
+    assert.equal(labels(document)[8], 'Frost Bay, Line, -1.5 3.10');
+  });
+
+  test('one run above several events has to be declared', () => {
+    const { document } = dom(board()).window;
+    assert.equal(nameGridControls(document, OWN, new Map()).named, 6, 'undeclared, the second event has no headings');
+    assert.equal(nameGridControls(dom(board()).window.document, CONFIG, new Map()).named, 12);
+  });
+
+  test('the headings of an event that shows no controls are not the next event\'s', () => {
+    const html = page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}
+      <a class="side" href="#event">Open event page</a>
+      ${heads('col-plain', ['Win', 'Total', 'Line'])}${sides('Frost Bay', 'Pine Hollow')}${SIX_B}`);
+    const { document } = dom(html).window;
+    const [group] = planGrid(document.querySelector('.board'), OWN);
+    assert.equal(group.reason, 'no-header');
+    assert.equal(nameGridControls(document, OWN, new Map()).named, 0);
+  });
+});
+
+describe('a name the helper wrote does not outlive it', () => {
+  test('a named control cloned outside the grid loses the label on the next pass', () => {
+    const { document } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`)).window;
+    const written = new Map();
+    nameGridControls(document, OWN, written);
+    const ghost = document.querySelector('.price').cloneNode(true);
+    document.getElementById('slip').append(ghost);
+    ghost.querySelector('.odds').textContent = '9.99';
+    const result = nameGridControls(document, OWN, written);
+    assert.equal(result.removed, 1);
+    assert.equal(ghost.getAttribute('aria-label'), null);
+    assert.equal(labels(document).filter(Boolean).length, 6, 'the six in the grid keep theirs');
+  });
+
+  test('stopping clears a copy the ledger never held', () => {
+    const { document } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`)).window;
+    const written = new Map();
+    nameGridControls(document, OWN, written);
+    document.getElementById('slip').append(document.querySelector('.price').cloneNode(true));
+    assert.equal(unnameGridControls(document, OWN, written), 7);
+    assert.deepEqual([...document.querySelectorAll('[aria-label]')], []);
+  });
+
+  test('markup the page saved and puts back after the script has ended comes back without its names', async () => {
+    const { window } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`));
+    const { document } = window;
+    const controller = new window.AbortController();
+    watchGrid({ document, window, report: () => {}, signal: controller.signal }, OWN);
+    const main = document.querySelector('main');
+    const saved = main.innerHTML;
+    assert.equal((saved.match(/aria-label=/g) ?? []).length, 6, 'the saved markup holds the six names');
+    controller.abort();
+    assert.deepEqual([...document.querySelectorAll('[aria-label]')], []);
+
+    main.innerHTML = saved;
+    document.querySelector('.price .odds').textContent = '9.99';
+    await pause(window, 30);
+    assert.deepEqual([...document.querySelectorAll('[aria-label]')], [], 'no stale price is announced');
+
+    // A label put back on a node by itself is taken off too.
+    document.querySelector('.price').setAttribute('aria-label', 'Harbor City, Line, +1.5 1.91');
+    await pause(window, 30);
+    assert.equal(document.querySelector('.price').getAttribute('aria-label'), null);
+    window.close();
+  });
+
+  test('the guard touches nothing but a copy, and is not left behind when nothing was written', async () => {
+    const { window } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`));
+    const { document } = window;
+    assert.equal(guardAgainstReturn({ document, window }, new Map()), null);
+    const controller = new window.AbortController();
+    watchGrid({ document, window, report: () => {}, signal: controller.signal }, OWN);
+    controller.abort();
+    document.getElementById('slip').innerHTML = '<button type="button" aria-label="Named by the page">x</button>'
+      + '<div role="group" aria-label="Harbor City, Line, +1.5 1.91">a slip entry the page wrote</div>';
+    await pause(window, 30);
+    assert.deepEqual([...document.querySelectorAll('#slip [aria-label]')].map((element) => element.getAttribute('aria-label')),
+      ['Named by the page', 'Harbor City, Line, +1.5 1.91']);
+    window.close();
+  });
+
+  test('a label of the same words on another kind of element is the page\'s, during the run and at the end', () => {
+    const { document } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`)).window;
+    const written = new Map();
+    nameGridControls(document, OWN, written);
+    const words = 'Harbor City, Line, +1.5 1.91';
+    document.querySelector('.board').insertAdjacentHTML('beforeend', `<span id="tip" role="img" aria-label="${words}"></span>`);
+    document.getElementById('slip').innerHTML = `<div id="leg" role="group" aria-label="${words}">entry</div>`;
+    assert.equal(nameGridControls(document, OWN, written).removed, 0);
+    unnameGridControls(document, OWN, written);
+    assert.equal(document.getElementById('tip').getAttribute('aria-label'), words);
+    assert.equal(document.getElementById('leg').getAttribute('aria-label'), words);
+  });
+});
+
+describe('labels the page writes while the helper runs', () => {
+  test('a label the page copied from another control is renamed, not taken for the page\'s own', () => {
+    const { document } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`)).window;
+    const written = new Map();
+    nameGridControls(document, OWN, written);
+    const prices = [...document.querySelectorAll('.price')];
+    prices[2].setAttribute('aria-label', prices[0].getAttribute('aria-label'));
+    prices[2].querySelector('.odds').textContent = '2.55';
+    nameGridControls(document, OWN, written);
+    assert.equal(prices[2].getAttribute('aria-label'), 'Harbor City, Win, 2.55');
+  });
+
+  test('an icon\'s label changing alone, a saved label put back, and the marker losing its id each wake it', async () => {
+    const { window } = dom(page(`${heads('col', ['Line', 'Total', 'Win'])}${sides('Harbor City', 'Ridge Town')}${SIX_A}`));
+    const { document } = window;
+    const marker = document.createElement('a');
+    marker.id = 'log-in';
+    document.body.append(marker);
+    const prices = [...document.querySelectorAll('.price')];
+    prices[2].insertAdjacentHTML('afterbegin', '<i aria-label="Boosted"></i>');
+    const controller = new window.AbortController();
+    const config = { ...OWN, active: (root) => root.getElementById('log-in') !== null };
+    watchGrid({ document, window, report: () => {}, signal: controller.signal }, config);
+    assert.equal(prices[2].getAttribute('aria-label'), 'Harbor City, Win, Boosted 2.40');
+
+    prices[2].querySelector('i').setAttribute('aria-label', 'Suspended');
+    await pause(window);
+    assert.equal(prices[2].getAttribute('aria-label'), 'Harbor City, Win, Suspended 2.40');
+
+    const saved = prices[0].getAttribute('aria-label');
+    prices[0].setAttribute('aria-label', 'Selected');
+    await pause(window);
+    prices[0].querySelector('.odds').textContent = '2.75';
+    await pause(window);
+    prices[0].setAttribute('aria-label', saved);
+    await pause(window);
+    assert.equal(prices[0].getAttribute('aria-label'), 'Harbor City, Line, +1.5 2.75', 'the stale saved label was replaced');
+
+    marker.removeAttribute('id');
+    await pause(window);
+    assert.deepEqual(labels(document).filter(Boolean), [], 'no longer the page it was written for');
+    controller.abort();
+    window.close();
+  });
+});
+
+describe('placement: each check alone', () => {
+  function place(document, positions) {
+    for (const [selector, rects] of Object.entries(positions)) {
+      [...document.querySelectorAll(selector)].forEach((element, index) => {
+        const [left, top, width, height] = rects[index];
+        element.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height });
+      });
+    }
+  }
+  const grid = (rows, columns, cells) => page(`${heads('col', columns)}`
+    + rows.map((name) => `<a class="side" href="#r"><span class="crest"></span><span>${name}</span></a>`).join('') + cells);
+
+  test('rows sixteen high and sixteen apart: only the nearest row decides', () => {
+    // Each control's middle is inside both rows' bands; in the page's order
+    // the first two controls sit on the second row.
+    const { document } = dom(grid(['Harbor City', 'Ridge Town'], ['Line', 'Win'],
+      cell('', '1.10') + cell('', '1.20') + cell('', '1.30') + cell('', '1.40'))).window;
+    place(document, {
+      '.col': [[300, 0, 90, 14], [400, 0, 90, 14]],
+      'a.side': [[0, 20, 250, 16], [0, 36, 250, 16]],
+      '.price': [[300, 36, 90, 16], [400, 36, 90, 16], [300, 20, 90, 16], [400, 20, 90, 16]],
+    });
+    assert.equal(planGrid(document.querySelector('.board'), OWN)[0].reason, 'misaligned');
+  });
+
+  test('one row: a control far below its line is refused by the band alone', () => {
+    const { document } = dom(grid(['Harbor City'], ['Line', 'Win'], cell('', '1.10') + cell('', '1.20'))).window;
+    place(document, { '.col': [[300, 0, 90, 14], [400, 0, 90, 14]], 'a.side': [[0, 20, 250, 16]], '.price': [[300, 220, 90, 16], [400, 220, 90, 16]] });
+    assert.equal(planGrid(document.querySelector('.board'), OWN)[0].reason, 'misaligned');
+  });
+
+  test('one column: a control far to the side is refused by the tolerance alone', () => {
+    const { document } = dom(grid(['Harbor City', 'Ridge Town'], ['Win'], cell('', '1.10') + cell('', '1.20'))).window;
+    place(document, { '.col': [[300, 0, 90, 14]], 'a.side': [[0, 20, 250, 16], [0, 60, 250, 16]], '.price': [[600, 20, 90, 16], [600, 60, 90, 16]] });
+    assert.equal(planGrid(document.querySelector('.board'), OWN)[0].reason, 'misaligned');
   });
 });

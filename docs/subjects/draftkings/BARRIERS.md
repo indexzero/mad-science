@@ -100,6 +100,16 @@ and captured through the accessibility API each time. Nothing was pressed.
 | Events whose six controls read one side three times, the other side three times, and the three markets twice | n/a | 20 of 20 |
 | Page condition; signed out | clear; yes | clear; yes |
 
+These counts are for the helper as it was at commit `42550db`. A review
+then found two ways it could leave an untrue name: a group whose market
+headings the script's selector misses was read under the previous group's
+headings, and a name it wrote could come back, stale, with markup the page
+had saved after the script ended. Both are fixed in the commit that adds
+this paragraph: a group needs headings of its own, and a guard takes a
+returning name off. The fixed helper has not been measured on the page
+again and has not been reviewed; until both are done, the table above is
+not evidence for it.
+
 Evidence: `var/live/draftkings/shell/01-before.json` and
 `var/live/draftkings/shell/02-with-site-script.json`. This is the WebKit
 engine in the shell. The same script has not yet been measured in Safari or
