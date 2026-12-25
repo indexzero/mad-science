@@ -1,0 +1,24 @@
+{
+  "name": "@mad-science/farnsworthbox",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.0",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node src/server.mjs",
+    "test": "node scripts/build.mjs && node --test tests/unit/*.test.mjs && playwright test",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "preflight": "node scripts/preflight.mjs",
+    "preflight:toolchain": "node scripts/preflight.mjs --toolchain-only",
+    "preflight:browsers": "node scripts/preflight.mjs --browsers-only",
+    "types": "jco guest-types wit/notes.wit --world-name notes -o generated/types",
+    "test:browser": "playwright test",
+    "install:browsers": "playwright install chromium firefox webkit"
+  },
+  "devDependencies": {
+    "@bytecodealliance/jco": "1.39.0",
+    "@playwright/test": "1.64.1"
+  }
+}

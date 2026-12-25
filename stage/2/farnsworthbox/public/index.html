@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>farnsworthbox · Declarative sandboxes</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow"><span class="mark">f</span> MAD SCIENCE / EXPERIMENT 01</p>
+        <h1>farnsworthbox<span class="dot">.</span></h1>
+        <p class="intro">Declare a sandbox. Give it just enough room.</p>
+        <p class="description">One notes component, two separate instances. Each gets its own temporary store
+          and permission to write to the shell. The host decides what can run.</p>
+      </header>
+      <section class="declaration" aria-label="Sandbox declaration">
+        <div class="section-label"><span>THE DECLARATION</span><span>One guest · two capabilities</span></div>
+        <pre><code>&lt;washe-sandbox src="./notes.component.wasm" posture="confined"&gt;
+  &lt;washe-store name="notes" access="read-write"&gt;&lt;/washe-store&gt;
+  &lt;washe-output target="shell"&gt;&lt;/washe-output&gt;
+&lt;/washe-sandbox&gt;</code></pre>
+      </section>
+      <div class="instances">
+        <section class="instance" id="panel-a" aria-labelledby="title-a">
+          <div class="instance-heading"><h2 id="title-a"><span class="letter">A</span> Notes sandbox</h2><span class="state" role="status">loading</span></div>
+          <p class="state-message">Checking declaration and artifact</p>
+          <div class="mount">
+            <washe-sandbox id="sandbox-a" src="./notes.component.wasm" posture="confined">
+              <washe-store name="notes" access="read-write"></washe-store>
+              <washe-output target="shell"></washe-output>
+            </washe-sandbox>
+          </div>
+          <form>
+            <label for="note-a">Note for A</label>
+            <input id="note-a" name="note" placeholder="Something only A knows" autocomplete="off" maxlength="4096">
+            <div class="actions"><button type="submit" class="primary" data-command="put" disabled>put <span>Save note</span></button><button type="button" data-command="get" disabled>get <span>Read note</span></button></div>
+          </form>
+          <div class="lifecycle"><label for="access-a">Store access</label><select id="access-a"><option value="read-write">Read &amp; write</option><option value="read">Read only</option></select><button type="button" data-action="restart">Re-admit</button><button type="button" data-action="toggle">Remove</button></div>
+        </section>
+        <section class="instance" id="panel-b" aria-labelledby="title-b">
+          <div class="instance-heading"><h2 id="title-b"><span class="letter">B</span> Notes sandbox</h2><span class="state" role="status">loading</span></div>
+          <p class="state-message">Checking declaration and artifact</p>
+          <div class="mount">
+            <washe-sandbox id="sandbox-b" src="./notes.component.wasm" posture="confined">
+              <washe-store name="notes" access="read-write"></washe-store>
+              <washe-output target="shell"></washe-output>
+            </washe-sandbox>
+          </div>
+          <form>
+            <label for="note-b">Note for B</label>
+            <input id="note-b" name="note" placeholder="Something only B knows" autocomplete="off" maxlength="4096">
+            <div class="actions"><button type="submit" class="primary" data-command="put" disabled>put <span>Save note</span></button><button type="button" data-command="get" disabled>get <span>Read note</span></button></div>
+          </form>
+          <div class="lifecycle"><label for="access-b">Store access</label><select id="access-b"><option value="read-write">Read &amp; write</option><option value="read">Read only</option></select><button type="button" data-action="restart">Re-admit</button><button type="button" data-action="toggle">Remove</button></div>
+        </section>
+      </div>
+      <p class="hint">Change access, then re-admit. Removing or re-admitting a sandbox revokes its capabilities and clears its store.</p>
+      <section class="shell" aria-labelledby="shell-title">
+        <div class="section-label"><h2 id="shell-title">SHELL OUTPUT</h2><button type="button" id="clear-shell">Clear</button></div>
+        <div id="shell" role="log" aria-live="polite" aria-label="Shell output"><p class="empty">Try saving a note in A, then reading from B.</p></div>
+      </section>
+      <footer><span>Markup requests. Host policy grants. The broker enforces.</span><span>LOCAL PROTOTYPE / SESSION STORAGE</span></footer>
+    </main>
+  </body>
+</html>
