@@ -1,0 +1,9 @@
+package washe:farnsworthbox@0.1.0;
+interface network {
+    send: func(value: string);
+}
+world forbidden {
+    import network;
+    export run: func(request-id: u32, verb: string, text: string);
+    export store-result: func(request-id: u32, value: option<string>, error: option<string>);
+}

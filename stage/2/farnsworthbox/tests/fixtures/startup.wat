@@ -1,0 +1,11 @@
+(module
+  (import "washe:farnsworthbox/store@0.1.0" "get" (func $get (param i32)))
+  (import "washe:farnsworthbox/store@0.1.0" "put" (func (param i32 i32 i32)))
+  (import "washe:farnsworthbox/output@0.1.0" "write" (func (param i32 i32)))
+  (memory (export "memory") 1 2)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) i32.const 1024)
+  (func (export "run") (param i32 i32 i32 i32 i32))
+  (func (export "store-result") (param i32 i32 i32 i32 i32 i32 i32))
+  (func $start i32.const 99 call $get)
+  (start $start)
+)
